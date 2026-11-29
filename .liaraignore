@@ -17,7 +17,8 @@ scripts/
 .strapi/
 exports/
 storage/exports/
-public/uploads/exports/
+public/uploads/*
+!public/uploads/.gitkeep
 test-sms.js
 course_data.json
 *.test.js
