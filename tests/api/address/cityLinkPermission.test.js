@@ -6,13 +6,18 @@ const {
 } = require('../../../src/services/securityPermissions');
 
 describe('Bootstrap authenticated cityLink permission', () => {
-  it('grants api::city.city.find to authenticated role when missing', async () => {
+  it('grants api::city.city.find to all non-public roles when missing', async () => {
     const roleQuery = {
-      findOne: jest.fn().mockResolvedValue({ id: 2, type: 'authenticated' }),
+      findMany: jest.fn().mockResolvedValue([
+        { id: 2, type: 'authenticated' },
+        { id: 3, type: 'administrator' },
+      ]),
     };
     const permissionQuery = {
-      findMany: jest.fn().mockResolvedValue([]),
-      create: jest.fn().mockResolvedValue({ id: 501 }),
+      findMany: jest.fn().mockResolvedValue([
+        { id: 501, action: 'api::city.city.find', role: { id: 2 } },
+      ]),
+      create: jest.fn().mockResolvedValue({ id: 502 }),
     };
 
     const mockStrapi = {
@@ -29,21 +34,24 @@ describe('Bootstrap authenticated cityLink permission', () => {
     const result = await ensureAuthenticatedPermissions(mockStrapi);
 
     expect(result).toEqual({ added: 1 });
-    expect(roleQuery.findOne).toHaveBeenCalledWith({
-      where: { type: 'authenticated' },
+    expect(roleQuery.findMany).toHaveBeenCalledWith({
+      where: { type: { $ne: 'public' } },
       select: ['id', 'type'],
     });
+    expect(permissionQuery.create).toHaveBeenCalledTimes(1);
     expect(permissionQuery.create).toHaveBeenCalledWith({
-      data: { action: 'api::city.city.find', role: 2 },
+      data: { action: 'api::city.city.find', role: 3 },
     });
   });
 
-  it('is idempotent when api::city.city.find already exists', async () => {
+  it('is idempotent when api::city.city.find already exists for all non-public roles', async () => {
     const roleQuery = {
-      findOne: jest.fn().mockResolvedValue({ id: 2, type: 'authenticated' }),
+      findMany: jest.fn().mockResolvedValue([{ id: 2, type: 'authenticated' }]),
     };
     const permissionQuery = {
-      findMany: jest.fn().mockResolvedValue([{ id: 501, action: 'api::city.city.find' }]),
+      findMany: jest.fn().mockResolvedValue([
+        { id: 501, action: 'api::city.city.find', role: { id: 2 } },
+      ]),
       create: jest.fn(),
     };
 

@@ -69,45 +69,55 @@ async function revokeSensitivePublicPermissions(strapi) {
 }
 
 /**
- * Ensures the Authenticated role has the non-sensitive read permissions required by Strapi's
- * relation input validator (e.g. `api::city.city.find` for `address.cityLink`).
+ * Ensures all non-public roles (e.g. `authenticated`, `administrator`) have the non-sensitive
+ * read permissions required by Strapi's relation input validator (e.g. `api::city.city.find` for `address.cityLink`).
  */
 async function ensureAuthenticatedPermissions(strapi) {
   if (!strapi?.db?.query) {
     return { added: 0 };
   }
 
-  const authenticatedRole = await strapi.db.query('plugin::users-permissions.role').findOne({
-    where: { type: 'authenticated' },
+  const roles = await strapi.db.query('plugin::users-permissions.role').findMany({
+    where: { type: { $ne: 'public' } },
     select: ['id', 'type'],
   });
 
-  if (!authenticatedRole?.id) {
+  if (!Array.isArray(roles) || roles.length === 0) {
+    return { added: 0 };
+  }
+
+  const roleIds = roles.map((r) => r.id).filter(Boolean);
+  if (roleIds.length === 0) {
     return { added: 0 };
   }
 
   const existing = await strapi.db.query('plugin::users-permissions.permission').findMany({
     where: {
-      role: { id: authenticatedRole.id },
+      role: { id: { $in: roleIds } },
       action: { $in: REQUIRED_AUTHENTICATED_ACTIONS },
     },
+    populate: ['role'],
     select: ['id', 'action'],
   });
 
-  const existingActions = new Set((existing || []).map((p) => p.action));
+  const existingByRole = new Set(
+    (existing || []).map((p) => `${p.role?.id ?? p.role}:${p.action}`),
+  );
   let added = 0;
 
-  for (const action of REQUIRED_AUTHENTICATED_ACTIONS) {
-    if (existingActions.has(action)) continue;
-    await strapi.db.query('plugin::users-permissions.permission').create({
-      data: { action, role: authenticatedRole.id },
-    });
-    added += 1;
+  for (const roleId of roleIds) {
+    for (const action of REQUIRED_AUTHENTICATED_ACTIONS) {
+      if (existingByRole.has(`${roleId}:${action}`)) continue;
+      await strapi.db.query('plugin::users-permissions.permission').create({
+        data: { action, role: roleId },
+      });
+      added += 1;
+    }
   }
 
   if (added > 0) {
     strapi.log?.info?.(
-      `[SecurityPermissions] Granted ${added} required permission(s) to authenticated role.`,
+      `[SecurityPermissions] Granted ${added} required permission(s) to non-public role(s).`,
     );
   }
 
