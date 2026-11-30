@@ -20,6 +20,18 @@ const REQUIRED_AUTHENTICATED_ACTIONS = [
   'api::city.city.find',
 ];
 
+const ADMIN_ROLE_TYPES = ['administrator', 'admin'];
+
+const REQUIRED_ADMIN_ACTIONS = [
+  // Custom admin routes use `auth: { scope: [] }` + `global::is-admin-or-api-token`, so Strapi's
+  // users-permissions strategy still requires explicit DB permission entries on admin roles.
+  'api::visitor-stat.visitor-stat.stats',
+  'api::order.order.exportExcel',
+  'api::order.order.revenueStats',
+  'api::order.order.syncExcel',
+  'api::order.order.bulkSettle',
+];
+
 /**
  * Revokes sensitive order and coupon permissions from Public and Authenticated roles
  * so Strapi's users-permissions DB state stays aligned with route policies.
@@ -68,17 +80,13 @@ async function revokeSensitivePublicPermissions(strapi) {
   return { removed: stalePermissions.length };
 }
 
-/**
- * Ensures all non-public roles (e.g. `authenticated`, `administrator`) have the non-sensitive
- * read permissions required by Strapi's relation input validator (e.g. `api::city.city.find` for `address.cityLink`).
- */
-async function ensureAuthenticatedPermissions(strapi) {
-  if (!strapi?.db?.query) {
+async function grantMissingPermissionsForRoleTypes(strapi, roleWhere, actions, logLabel) {
+  if (!strapi?.db?.query || !Array.isArray(actions) || actions.length === 0) {
     return { added: 0 };
   }
 
   const roles = await strapi.db.query('plugin::users-permissions.role').findMany({
-    where: { type: { $ne: 'public' } },
+    where: roleWhere,
     select: ['id', 'type'],
   });
 
@@ -94,7 +102,7 @@ async function ensureAuthenticatedPermissions(strapi) {
   const existing = await strapi.db.query('plugin::users-permissions.permission').findMany({
     where: {
       role: { id: { $in: roleIds } },
-      action: { $in: REQUIRED_AUTHENTICATED_ACTIONS },
+      action: { $in: actions },
     },
     populate: ['role'],
     select: ['id', 'action'],
@@ -106,7 +114,7 @@ async function ensureAuthenticatedPermissions(strapi) {
   let added = 0;
 
   for (const roleId of roleIds) {
-    for (const action of REQUIRED_AUTHENTICATED_ACTIONS) {
+    for (const action of actions) {
       if (existingByRole.has(`${roleId}:${action}`)) continue;
       await strapi.db.query('plugin::users-permissions.permission').create({
         data: { action, role: roleId },
@@ -117,17 +125,46 @@ async function ensureAuthenticatedPermissions(strapi) {
 
   if (added > 0) {
     strapi.log?.info?.(
-      `[SecurityPermissions] Granted ${added} required permission(s) to non-public role(s).`,
+      `[SecurityPermissions] Granted ${added} ${logLabel}.`,
     );
   }
 
   return { added };
 }
 
+/**
+ * Ensures all non-public roles (e.g. `authenticated`, `administrator`) have the non-sensitive
+ * read permissions required by Strapi's relation input validator (e.g. `api::city.city.find` for `address.cityLink`).
+ */
+async function ensureAuthenticatedPermissions(strapi) {
+  return grantMissingPermissionsForRoleTypes(
+    strapi,
+    { type: { $ne: 'public' } },
+    REQUIRED_AUTHENTICATED_ACTIONS,
+    'required permission(s) to non-public role(s)',
+  );
+}
+
+/**
+ * Ensures admin roles (`administrator`, `admin`) have DB permission entries for custom admin routes
+ * guarded by `global::is-admin-or-api-token` (e.g. `/api/visitor-stat/stats`).
+ */
+async function ensureAdminPermissions(strapi) {
+  return grantMissingPermissionsForRoleTypes(
+    strapi,
+    { type: { $in: ADMIN_ROLE_TYPES } },
+    REQUIRED_ADMIN_ACTIONS,
+    'admin permission(s) to admin role(s)',
+  );
+}
+
 module.exports = {
   RESTRICTED_ACTIONS,
   NON_ADMIN_ROLE_TYPES,
   REQUIRED_AUTHENTICATED_ACTIONS,
+  ADMIN_ROLE_TYPES,
+  REQUIRED_ADMIN_ACTIONS,
   revokeSensitivePublicPermissions,
   ensureAuthenticatedPermissions,
+  ensureAdminPermissions,
 };

@@ -44,9 +44,11 @@ module.exports = {
     const {
       revokeSensitivePublicPermissions,
       ensureAuthenticatedPermissions,
+      ensureAdminPermissions,
     } = require('./services/securityPermissions');
     await revokeSensitivePublicPermissions(strapi);
     await ensureAuthenticatedPermissions(strapi);
+    await ensureAdminPermissions(strapi);
 
     const { migrateFinancialEnums, registerDbLifecycles } = require('./services/financialEnums');
     await migrateFinancialEnums(strapi);
