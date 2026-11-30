@@ -41,8 +41,12 @@ module.exports = {
   async bootstrap({ strapi }) {
     require('./utils/validateProductionEnv').validateProductionEnv();
 
-    const { revokeSensitivePublicPermissions } = require('./services/securityPermissions');
+    const {
+      revokeSensitivePublicPermissions,
+      ensureAuthenticatedPermissions,
+    } = require('./services/securityPermissions');
     await revokeSensitivePublicPermissions(strapi);
+    await ensureAuthenticatedPermissions(strapi);
 
     const { migrateFinancialEnums, registerDbLifecycles } = require('./services/financialEnums');
     await migrateFinancialEnums(strapi);

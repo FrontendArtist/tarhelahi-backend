@@ -15,6 +15,11 @@ const RESTRICTED_ACTIONS = [
 
 const NON_ADMIN_ROLE_TYPES = ['public', 'authenticated'];
 
+const REQUIRED_AUTHENTICATED_ACTIONS = [
+  // Strapi validateInput rejects relation keys like cityLink unless the caller has `find` on the target.
+  'api::city.city.find',
+];
+
 /**
  * Revokes sensitive order and coupon permissions from Public and Authenticated roles
  * so Strapi's users-permissions DB state stays aligned with route policies.
@@ -63,8 +68,56 @@ async function revokeSensitivePublicPermissions(strapi) {
   return { removed: stalePermissions.length };
 }
 
+/**
+ * Ensures the Authenticated role has the non-sensitive read permissions required by Strapi's
+ * relation input validator (e.g. `api::city.city.find` for `address.cityLink`).
+ */
+async function ensureAuthenticatedPermissions(strapi) {
+  if (!strapi?.db?.query) {
+    return { added: 0 };
+  }
+
+  const authenticatedRole = await strapi.db.query('plugin::users-permissions.role').findOne({
+    where: { type: 'authenticated' },
+    select: ['id', 'type'],
+  });
+
+  if (!authenticatedRole?.id) {
+    return { added: 0 };
+  }
+
+  const existing = await strapi.db.query('plugin::users-permissions.permission').findMany({
+    where: {
+      role: { id: authenticatedRole.id },
+      action: { $in: REQUIRED_AUTHENTICATED_ACTIONS },
+    },
+    select: ['id', 'action'],
+  });
+
+  const existingActions = new Set((existing || []).map((p) => p.action));
+  let added = 0;
+
+  for (const action of REQUIRED_AUTHENTICATED_ACTIONS) {
+    if (existingActions.has(action)) continue;
+    await strapi.db.query('plugin::users-permissions.permission').create({
+      data: { action, role: authenticatedRole.id },
+    });
+    added += 1;
+  }
+
+  if (added > 0) {
+    strapi.log?.info?.(
+      `[SecurityPermissions] Granted ${added} required permission(s) to authenticated role.`,
+    );
+  }
+
+  return { added };
+}
+
 module.exports = {
   RESTRICTED_ACTIONS,
   NON_ADMIN_ROLE_TYPES,
+  REQUIRED_AUTHENTICATED_ACTIONS,
   revokeSensitivePublicPermissions,
+  ensureAuthenticatedPermissions,
 };
