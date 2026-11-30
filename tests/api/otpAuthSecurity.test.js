@@ -16,15 +16,24 @@ describe('OTP Auth, PhoneUtils, SMS Service Security (M3, M4, M5, M11)', () => {
     process.env = originalEnv;
   });
 
-  test('M3: isTestPhoneNumber is disabled in production and restricted to OTP_TEST_PHONES in dev', () => {
+  test('M3: isTestPhoneNumber accepts @Admin+mobile in dev and in production only when ALLOW_TEST_PHONES=true and listed in OTP_TEST_PHONES', () => {
     process.env.NODE_ENV = 'development';
-    process.env.OTP_TEST_PHONES = '09121112233';
-    expect(phoneUtils.isTestPhoneNumber('T09121112233')).toBe(true);
-    expect(phoneUtils.isTestPhoneNumber('T09129998877')).toBe(false);
+    delete process.env.ALLOW_TEST_PHONES;
+    delete process.env.OTP_TEST_PHONES;
+    expect(phoneUtils.isTestPhoneNumber('@Admin09121112233')).toBe(true);
+    expect(phoneUtils.isTestPhoneNumber('@Admin9019028765')).toBe(true);
+    expect(phoneUtils.extractTestPhone('@Admin9019028765')).toBe('09019028765');
+    expect(phoneUtils.isTestPhoneNumber('@Admin123')).toBe(false);
+    expect(phoneUtils.isTestPhoneNumber('T09121112233')).toBe(false);
 
     process.env.NODE_ENV = 'production';
-    expect(phoneUtils.isTestPhoneNumber('T09121112233')).toBe(false);
-    expect(phoneUtils.isIranianPhoneNumber('T09121112233')).toBe(false);
+    expect(phoneUtils.isTestPhoneNumber('@Admin9019028765')).toBe(false);
+
+    process.env.ALLOW_TEST_PHONES = 'true';
+    process.env.OTP_TEST_PHONES = '09019028765';
+    expect(phoneUtils.isTestPhoneNumber('@Admin9019028765')).toBe(true);
+    expect(phoneUtils.isIranianPhoneNumber('@Admin9019028765')).toBe(true);
+    expect(phoneUtils.isTestPhoneNumber('@Admin09121112233')).toBe(false);
   });
 
   test('M11: smsService throws in production when SMSIR_API_KEY is missing (no silent mock)', async () => {

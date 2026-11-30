@@ -18,14 +18,27 @@ function normalizeDigits(str) {
   return res;
 }
 
+const TEST_PHONE_PREFIX_REGEX = /^@Admin/i;
+
 /**
- * فهرست شماره‌های تست مجاز در محیط غیرپروداکشن از env (جداشده با ویرگول)
+ * آیا استفاده از شماره‌های تست مجاز است؟
+ * در محیط غیرپروداکشن همیشه مجاز است؛ در production فقط در صورت ALLOW_TEST_PHONES=true
+ */
+function isTestPhoneModeEnabled() {
+  return (
+    process.env.NODE_ENV !== 'production' ||
+    String(process.env.ALLOW_TEST_PHONES || '').trim().toLowerCase() === 'true'
+  );
+}
+
+/**
+ * فهرست شماره‌های تست مجاز از env (جداشده با ویرگول)
  */
 function getAllowedTestPhones() {
   const raw = process.env.OTP_TEST_PHONES || '';
   const set = new Set();
   for (const entry of raw.split(',')) {
-    const cleaned = normalizeDigits(entry).replace(/^[Tt]/, '').replace(/[^\d+]/g, '');
+    const cleaned = normalizeDigits(entry).replace(TEST_PHONE_PREFIX_REGEX, '').replace(/[^\d+]/g, '');
     if (!cleaned) continue;
     let normalized = cleaned.replace(/^(?:\+98|0098|98)/, '');
     if (!normalized.startsWith('0')) {
@@ -39,19 +52,25 @@ function getAllowedTestPhones() {
 }
 
 /**
- * بررسی حالت تست ادمین (در production همیشه غیرفعال؛ در غیر production فقط برای فهرست صریح OTP_TEST_PHONES)
+ * بررسی حالت تست ادمین
  */
 function isTestPhoneNumber(rawPhone) {
-  if (process.env.NODE_ENV === 'production') return false;
+  if (!isTestPhoneModeEnabled()) return false;
   if (!rawPhone) return false;
   const digits = normalizeDigits(rawPhone);
-  if (!/^[Tt]/.test(digits)) return false;
+  if (!TEST_PHONE_PREFIX_REGEX.test(digits)) return false;
 
   const target = extractTestPhone(digits)
     .replace(/[^\d+]/g, '')
     .replace(/^(?:\+98|0098|98)/, '');
   const normalizedTarget = target.startsWith('0') ? target : '0' + target;
-  return getAllowedTestPhones().has(normalizedTarget);
+  if (!/^09\d{9}$/.test(normalizedTarget)) return false;
+
+  const allowedPhones = getAllowedTestPhones();
+  if (process.env.NODE_ENV === 'production') {
+    return allowedPhones.has(normalizedTarget);
+  }
+  return allowedPhones.size === 0 || allowedPhones.has(normalizedTarget);
 }
 
 /**
@@ -59,8 +78,8 @@ function isTestPhoneNumber(rawPhone) {
  */
 function extractTestPhone(rawPhone) {
   const digits = normalizeDigits(rawPhone);
-  if (/^[Tt]/.test(digits)) {
-    return digits.replace(/^[Tt]0?/, '0');
+  if (TEST_PHONE_PREFIX_REGEX.test(digits)) {
+    return digits.replace(/^@Admin0?/i, '0');
   }
   return digits;
 }
@@ -72,8 +91,8 @@ function isIranianPhoneNumber(rawPhone) {
   if (!rawPhone) return false;
   const cleaned = normalizeDigits(rawPhone);
 
-  // شماره‌های تستی مجاز فقط در غیر پروداکشن ایرانی فرض می‌شوند؛ پیشوند T در غیر این صورت نامعتبر است
-  if (/^[Tt]/.test(cleaned)) {
+  // شماره‌های تستی مجاز فقط در غیر پروداکشن (یا با ALLOW_TEST_PHONES=true) ایرانی فرض می‌شوند؛ پیشوند @Admin در غیر این صورت نامعتبر است
+  if (TEST_PHONE_PREFIX_REGEX.test(cleaned)) {
     return isTestPhoneNumber(cleaned);
   }
 
@@ -110,7 +129,9 @@ function standardizePhoneNumber(rawPhone) {
   if (isTestPhoneNumber(cleaned)) {
     const target = extractTestPhone(cleaned);
     const iranTarget = target.replace(/^(?:\+98|0098|98)/, '0');
-    return /^[Tt]/.test(cleaned) ? `T${iranTarget.startsWith('0') ? iranTarget : '0' + iranTarget}` : iranTarget;
+    return TEST_PHONE_PREFIX_REGEX.test(cleaned)
+      ? `@Admin${iranTarget.startsWith('0') ? iranTarget : '0' + iranTarget}`
+      : iranTarget;
   }
 
   const digitsOnly = cleaned.replace(/[^\d+]/g, '');
@@ -149,7 +170,7 @@ function validatePhoneNumber(rawPhone) {
   if (!rawPhone) return { valid: false, message: 'شماره تلفن الزامی است.' };
   
   const cleaned = normalizeDigits(rawPhone);
-  if (/^[Tt]/.test(cleaned)) {
+  if (TEST_PHONE_PREFIX_REGEX.test(cleaned)) {
     if (!isTestPhoneNumber(cleaned)) {
       return { valid: false, message: 'فرمت شماره تلفن صحیح نیست.' };
     }

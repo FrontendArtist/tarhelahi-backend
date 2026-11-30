@@ -71,8 +71,8 @@ function mockFallback(label, receptor, extra = {}) {
  * @returns {Promise<{success: boolean, mocked?: boolean, result?: any}>}
  */
 async function sendOtp(receptor, token, paramName = 'CODE') {
-  // حالت تست و دیباگ: فقط در غیر production و برای شماره‌های تست مجاز
-  if (process.env.NODE_ENV !== 'production' && phoneUtils.isTestPhoneNumber(receptor)) {
+  // حالت تست و دیباگ: در غیر production یا با ALLOW_TEST_PHONES=true و فقط برای شماره‌های تست مجاز
+  if (phoneUtils.isTestPhoneNumber(receptor)) {
     const realReceptor = phoneUtils.extractTestPhone(receptor);
     const logFn = (typeof strapi !== 'undefined' && strapi.log)
       ? strapi.log.warn.bind(strapi.log)

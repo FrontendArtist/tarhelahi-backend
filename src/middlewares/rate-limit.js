@@ -37,7 +37,7 @@ function getNormalizedPhoneKey(ctx) {
   if (!cleaned) return '';
   const standardized = phoneUtils.standardizePhoneNumber(cleaned);
   if (!standardized) return '';
-  return /^[Tt]/.test(standardized)
+  return /^@Admin/i.test(standardized)
     ? phoneUtils.extractTestPhone(standardized)
     : standardized;
 }
