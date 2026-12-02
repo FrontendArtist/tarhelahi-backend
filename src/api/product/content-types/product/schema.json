@@ -52,10 +52,6 @@
     "description": {
       "type": "blocks"
     },
-    "content": {
-      "type": "text",
-      "required": false
-    },
     "specifications": {
       "type": "json",
       "required": false
