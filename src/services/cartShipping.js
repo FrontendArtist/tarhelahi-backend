@@ -158,14 +158,38 @@ function wholeOrNull(value) {
   return Number.isSafeInteger(number) ? number : null;
 }
 
-/** حالت، نرخ، آستانه و مبلغ ثابت؛ نرخ نامعتبر همان تعارض محاسبه را می‌دهد. */
+function readPackagingAmount(settings) {
+  const raw = settings?.packagingAmountInNoor;
+  if (raw == null) {
+    return 0;
+  }
+  if (typeof raw === 'string') {
+    const trimmed = raw.trim();
+    if (!trimmed) {
+      return 0;
+    }
+    const parsed = Number(trimmed);
+    if (!Number.isSafeInteger(parsed) || parsed < 0) {
+      conflict('هزینهٔ بسته‌بندی معتبر نیست.');
+    }
+    return parsed;
+  }
+  if (typeof raw === 'number' && Number.isSafeInteger(raw) && raw >= 0) {
+    return raw;
+  }
+  conflict('هزینهٔ بسته‌بندی معتبر نیست.');
+}
+
+/** حالت، نرخ، آستانه، مبلغ ثابت و هزینهٔ بسته‌بندی غیرصفر؛ نرخ یا بسته‌بندی نامعتبر همان تعارض محاسبه را می‌دهد. */
 function shippingStamp(settings) {
   assertThreshold(settings?.freeShippingThresholdInNoor);
+  const packagingAmount = readPackagingAmount(settings);
   return {
     costMode: readMode(settings),
     rate: shippingRate(settings),
     threshold: wholeOrNull(settings?.freeShippingThresholdInNoor),
     fixedAmount: wholeOrNull(settings?.fixedAmountInNoor),
+    ...(packagingAmount > 0 ? { packagingAmount } : {}),
   };
 }
 
@@ -187,12 +211,13 @@ function lineValueIrr(item, rate) {
 
 async function calculateFixed(settings, subtotal, physicalItems) {
   const fixedAmount = settings?.fixedAmountInNoor;
-  if (fixedAmount == null || !Number.isSafeInteger(Number(fixedAmount)) || Number(fixedAmount) < 0) {
+  if (fixedAmount == null || fixedAmount === '' || !Number.isSafeInteger(Number(fixedAmount)) || Number(fixedAmount) < 0) {
     conflict('خرید کالای فیزیکی تا تنظیم مبلغ ارسال فعال نیست.');
   }
   const threshold = settings?.freeShippingThresholdInNoor;
   assertThreshold(threshold);
   const rate = shippingRate(settings);
+  const packagingAmount = readPackagingAmount(settings);
   for (const item of physicalItems) {
     requireParcelFactors(item);
   }
@@ -200,8 +225,12 @@ async function calculateFixed(settings, subtotal, physicalItems) {
   if (threshold != null && subtotal >= Number(threshold)) {
     return { shippingAmountInNoor: 0, shippingRuleLabel: 'ارسال رایگان', parcelQuotes };
   }
+  const totalAmount = Number(fixedAmount) + packagingAmount;
+  if (!Number.isSafeInteger(totalAmount) || totalAmount < 0) {
+    conflict('مبلغ ارسال معتبر نیست.');
+  }
   return {
-    shippingAmountInNoor: Number(fixedAmount),
+    shippingAmountInNoor: totalAmount,
     shippingRuleLabel: 'ارسال ثابت داخلی',
     parcelQuotes,
   };
@@ -345,6 +374,7 @@ async function calculatePostex(strapi, settings, subtotal, addressSnapshot, phys
   assertThreshold(threshold);
 
   const rate = shippingRate(settings);
+  const packagingAmount = readPackagingAmount(settings);
   const parcel = cartParcel(physicalItems, rate);
 
   if (threshold != null && subtotal >= Number(threshold)) {
@@ -362,7 +392,11 @@ async function calculatePostex(strapi, settings, subtotal, addressSnapshot, phys
     ? acceptedQuoteIrr(overrides.quotedTotalIrr)
     : (await requestPostexTotal(strapi, parcel, addressSnapshot, quoteOverrides)).totalIrr;
 
-  const amount = rialToWholeNoor(totalIrr, rate);
+  const baseAmount = rialToWholeNoor(totalIrr, rate);
+  if (!Number.isSafeInteger(baseAmount) || baseAmount < 0) {
+    conflict('مبلغ برآورد ارسال معتبر نیست.');
+  }
+  const amount = baseAmount + packagingAmount;
   if (!Number.isSafeInteger(amount) || amount < 0) {
     conflict('مبلغ برآورد ارسال معتبر نیست.');
   }

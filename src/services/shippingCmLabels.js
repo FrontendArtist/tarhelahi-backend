@@ -12,6 +12,7 @@ const LABEL_PATCHES = {
     courierCode: 'کوریر پیش‌فرض',
     serviceType: 'سرویس پیش‌فرض',
     fixedAmountInNoor: 'مبلغ ثابت ارسال (نور)',
+    packagingAmountInNoor: 'هزینه بسته‌بندی (نور)',
     freeShippingThresholdInNoor: 'آستانهٔ ارسال رایگان (نور)',
     rialPerNoorForShipping: 'نرخ ریال به نور برای ارسال',
   },
