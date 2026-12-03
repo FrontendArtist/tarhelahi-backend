@@ -6,6 +6,19 @@ const byeMoneyPurchaseService = require('../../../services/byeMoneyPurchaseServi
  * ByeMoney <-> TarhElahi Integration Controller (v1)
  * Strict service-to-service read and webhook endpoints for ByeMoney.
  */
+function cartErrorBody(error) {
+  const { SHIPPING_CONFLICT_REASONS } = require('../../../services/cartShipping');
+  const reason = error.code === 'CART_CONFLICT' && SHIPPING_CONFLICT_REASONS.includes(error.reason)
+    ? error.reason
+    : null;
+  return {
+    code: error.code || 'CART_INVALID',
+    error: error.message,
+    ...(reason ? { reason } : {}),
+    ...(error.lineError ? { lineError: error.lineError } : {}),
+  };
+}
+
 async function cartAction(ctx, action) {
   try {
     const service = require('../../../services/byeMoneyCartService');
@@ -14,8 +27,7 @@ async function cartAction(ctx, action) {
   } catch (error) {
     if (!error.status) throw error;
     ctx.status = error.status;
-    ctx.body = { code: error.code || 'CART_INVALID', error: error.message,
-      ...(error.lineError ? { lineError: error.lineError } : {}) };
+    ctx.body = cartErrorBody(error);
   }
 }
 // هویت فقط از JWT کاربر خوانده می‌شود؛ در نبود نشست معتبر پاسخ ۴۰۱ نوشته و null برمی‌گردد.
@@ -64,8 +76,7 @@ module.exports = {
     } catch (error) {
       if (!error.status) throw error;
       ctx.status = error.status;
-      ctx.body = { code: error.code || 'CART_INVALID', error: error.message,
-        ...(error.lineError ? { lineError: error.lineError } : {}) };
+      ctx.body = cartErrorBody(error);
     }
   },
   async previewCart(ctx) {
@@ -80,8 +91,7 @@ module.exports = {
     } catch (error) {
       if (!error.status) throw error;
       ctx.status = error.status;
-      ctx.body = { code: error.code || 'CART_INVALID', error: error.message,
-        ...(error.lineError ? { lineError: error.lineError } : {}) };
+      ctx.body = cartErrorBody(error);
     }
   },
   prepareCart: ctx => cartAction(ctx, 'prepare'),

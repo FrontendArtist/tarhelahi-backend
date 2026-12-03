@@ -1,6 +1,6 @@
 'use strict';
 
-const { conflict } = require('./stockReservation');
+const { AsyncLocalStorage } = require('node:async_hooks');
 const postexQuote = require('./postexShippingQuote');
 const shippingCollection = require('./shippingCollection');
 const localities = require('./localities');
@@ -9,6 +9,95 @@ const postexBoxes = require('./postexBoxes');
 const MODE_FIXED = 'fixed';
 const MODE_POSTEX = 'postex';
 const IR_POST_MAX_DECLARED_VALUE_IRR = 5_000_000_000;
+
+const INVALID_ADDRESS = 'INVALID_ADDRESS';
+const CITY_NOT_FOUND = 'CITY_NOT_FOUND';
+const VALUE_EXCEEDS_CARRIER_CAP = 'VALUE_EXCEEDS_CARRIER_CAP';
+const MULTIPLE_ORIGINS = 'MULTIPLE_ORIGINS';
+const SHIPPING_CONFIG_ERROR = 'SHIPPING_CONFIG_ERROR';
+const CARRIER_UNAVAILABLE = 'CARRIER_UNAVAILABLE';
+
+const SHIPPING_CONFLICT_REASONS = Object.freeze([
+  INVALID_ADDRESS,
+  CITY_NOT_FOUND,
+  VALUE_EXCEEDS_CARRIER_CAP,
+  MULTIPLE_ORIGINS,
+  SHIPPING_CONFIG_ERROR,
+  CARRIER_UNAVAILABLE,
+]);
+
+const BUYER_MESSAGES = Object.freeze({
+  [INVALID_ADDRESS]: 'آدرس ارسال معتبر نیست.',
+  [CITY_NOT_FOUND]: 'شهر گیرنده برای ارسال پیدا نشد.',
+  [VALUE_EXCEEDS_CARRIER_CAP]: 'ارزش کالا از سقف مجاز ارسال بیشتر است.',
+  [MULTIPLE_ORIGINS]: 'اقلام فیزیکی سبد باید از یک مبدأ ارسال باشند.',
+});
+
+const GENERIC_SHIPPING_MESSAGE = 'محاسبهٔ هزینهٔ ارسال این سبد ممکن نیست. لطفاً کمی بعد دوباره تلاش کنید.';
+
+const shippingContext = new AsyncLocalStorage();
+
+function bindContext(partial, fn) {
+  const parent = shippingContext.getStore() || {};
+  const next = { ...parent };
+  for (const [key, value] of Object.entries(partial || {})) {
+    if (value !== undefined) next[key] = value;
+  }
+  return shippingContext.run(next, fn);
+}
+
+function setContext(partial) {
+  const store = shippingContext.getStore();
+  if (!store) return;
+  for (const [key, value] of Object.entries(partial || {})) {
+    if (value !== undefined) store[key] = value;
+  }
+}
+
+function idList(value, fallback) {
+  const source = Array.isArray(value) && value.length ? value : fallback;
+  if (!Array.isArray(source)) return [];
+  return source.filter((id) => typeof id === 'string' && id);
+}
+
+/**
+ * CART_CONFLICT با reason ساخت‌یافته. پیام HTTP برای خریدار تمیز است؛
+ * جزئیات فقط در لاگ [SHIPPING_CONFLICT] می‌ماند.
+ */
+function throwShippingConflict({
+  reason,
+  diagnostic,
+  lineError,
+  userId,
+  productIds,
+  itemIds,
+  originId,
+  strapi,
+} = {}) {
+  const ctx = shippingContext.getStore() || {};
+  const resolvedUserId = userId !== undefined ? userId : ctx.userId;
+  const payload = {
+    reason,
+    productIds: idList(productIds, ctx.productIds),
+    itemIds: idList(itemIds, ctx.itemIds),
+    originId: originId !== undefined ? originId : (ctx.originId ?? null),
+    diagnostic: typeof diagnostic === 'string' && diagnostic ? diagnostic : GENERIC_SHIPPING_MESSAGE,
+  };
+  if (typeof resolvedUserId === 'string' && resolvedUserId) {
+    payload.userId = resolvedUserId;
+  }
+
+  const logger = (strapi || ctx.strapi || global.strapi)?.log;
+  const level = reason === SHIPPING_CONFIG_ERROR || reason === CARRIER_UNAVAILABLE ? 'error' : 'warn';
+  logger?.[level]?.(payload, '[SHIPPING_CONFLICT]');
+
+  const error = new Error(BUYER_MESSAGES[reason] || GENERIC_SHIPPING_MESSAGE);
+  error.status = 409;
+  error.code = 'CART_CONFLICT';
+  error.reason = reason;
+  if (lineError) error.lineError = lineError;
+  throw error;
+}
 
 function readMode(settings) {
   return shippingCollection.normalizeCostMode(settings?.costMode);
@@ -20,14 +109,20 @@ function physicalSubtotal(items) {
 
 function assertThreshold(threshold) {
   if (threshold != null && (!Number.isSafeInteger(Number(threshold)) || Number(threshold) < 0)) {
-    conflict('آستانهٔ ارسال رایگان معتبر نیست.');
+    throwShippingConflict({
+      reason: SHIPPING_CONFIG_ERROR,
+      diagnostic: 'آستانهٔ ارسال رایگان معتبر نیست.',
+    });
   }
 }
 
 function rialToWholeNoor(totalIrr, rialPerNoor) {
   const rate = Number(rialPerNoor);
   if (!Number.isSafeInteger(rate) || rate < 1) {
-    conflict('نرخ تبدیل ریال به نور برای ارسال معتبر نیست.');
+    throwShippingConflict({
+      reason: SHIPPING_CONFIG_ERROR,
+      diagnostic: 'نرخ تبدیل ریال به نور برای ارسال معتبر نیست.',
+    });
   }
   return Math.ceil(Number(totalIrr) / rate);
 }
@@ -79,22 +174,26 @@ function parcelSubject(item) {
   return externalId ? `«${externalId}»` : 'کالا';
 }
 
-/** ۴۰۹ و CART_CONFLICT می‌مانند؛ قلم و علت در lineError است. */
+/** ۴۰۹ و CART_CONFLICT می‌مانند؛ قلم و علت در lineError است و نام کالا فقط در لاگ است. */
 function parcelLineConflict(item, reason) {
   const subject = parcelSubject(item);
-  const message = reason === MISSING_BOX
+  const diagnostic = reason === MISSING_BOX
     ? `جعبهٔ ${subject} برای ارسال تعیین نشده است.`
     : `وزن ${subject} برای ارسال ثبت نشده است.`;
-  const error = new Error(message);
-  error.status = 409;
-  error.code = 'CART_CONFLICT';
-  error.lineError = {
-    externalId: item?.externalId,
-    type: item?.type || 'product',
-    quantity: item?.quantity,
-    reason,
-  };
-  throw error;
+  const lineId = typeof item?.externalId === 'string' && item.externalId ? [item.externalId] : [];
+  const ctx = shippingContext.getStore() || {};
+  throwShippingConflict({
+    reason: SHIPPING_CONFIG_ERROR,
+    diagnostic,
+    lineError: {
+      externalId: item?.externalId,
+      type: item?.type || 'product',
+      quantity: item?.quantity,
+      reason,
+    },
+    productIds: ctx.productIds?.length ? undefined : lineId,
+    itemIds: ctx.itemIds?.length ? undefined : lineId,
+  });
 }
 
 /** نبود جعبه پیام جدا دارد؛ وزن ناقص پیام خودش را دارد. */
@@ -145,7 +244,10 @@ function requireParcelFactors(item) {
 function shippingRate(settings) {
   const rate = Number(settings?.rialPerNoorForShipping);
   if (!Number.isSafeInteger(rate) || rate < 1) {
-    conflict('نرخ ریال به نور برای ارسال تنظیم نشده است.');
+    throwShippingConflict({
+      reason: SHIPPING_CONFIG_ERROR,
+      diagnostic: 'نرخ ریال به نور برای ارسال تنظیم نشده است.',
+    });
   }
   return rate;
 }
@@ -170,14 +272,20 @@ function readPackagingAmount(settings) {
     }
     const parsed = Number(trimmed);
     if (!Number.isSafeInteger(parsed) || parsed < 0) {
-      conflict('هزینهٔ بسته‌بندی معتبر نیست.');
+      throwShippingConflict({
+        reason: SHIPPING_CONFIG_ERROR,
+        diagnostic: 'هزینهٔ بسته‌بندی معتبر نیست.',
+      });
     }
     return parsed;
   }
   if (typeof raw === 'number' && Number.isSafeInteger(raw) && raw >= 0) {
     return raw;
   }
-  conflict('هزینهٔ بسته‌بندی معتبر نیست.');
+  throwShippingConflict({
+    reason: SHIPPING_CONFIG_ERROR,
+    diagnostic: 'هزینهٔ بسته‌بندی معتبر نیست.',
+  });
 }
 
 /** حالت، نرخ، آستانه، مبلغ ثابت و هزینهٔ بسته‌بندی غیرصفر؛ نرخ یا بسته‌بندی نامعتبر همان تعارض محاسبه را می‌دهد. */
@@ -195,10 +303,16 @@ function shippingStamp(settings) {
 
 function assertParcelValueCap(value) {
   if (!Number.isSafeInteger(value) || value < 1) {
-    conflict('ارزش ریالی قلم برای برآورد پستکس معتبر نیست.');
+    throwShippingConflict({
+      reason: SHIPPING_CONFIG_ERROR,
+      diagnostic: 'ارزش ریالی قلم برای برآورد پستکس معتبر نیست.',
+    });
   }
   if (value > IR_POST_MAX_DECLARED_VALUE_IRR) {
-    conflict('ارزش ریالی کالا از سقف شرکت پست (۵ میلیارد ریال) بیشتر است.');
+    throwShippingConflict({
+      reason: VALUE_EXCEEDS_CARRIER_CAP,
+      diagnostic: `ارزش ریالی کالا (${value}) از سقف شرکت پست (${IR_POST_MAX_DECLARED_VALUE_IRR} ریال) بیشتر است.`,
+    });
   }
 }
 
@@ -212,7 +326,10 @@ function lineValueIrr(item, rate) {
 async function calculateFixed(settings, subtotal, physicalItems) {
   const fixedAmount = settings?.fixedAmountInNoor;
   if (fixedAmount == null || fixedAmount === '' || !Number.isSafeInteger(Number(fixedAmount)) || Number(fixedAmount) < 0) {
-    conflict('خرید کالای فیزیکی تا تنظیم مبلغ ارسال فعال نیست.');
+    throwShippingConflict({
+      reason: SHIPPING_CONFIG_ERROR,
+      diagnostic: 'خرید کالای فیزیکی تا تنظیم مبلغ ارسال فعال نیست.',
+    });
   }
   const threshold = settings?.freeShippingThresholdInNoor;
   assertThreshold(threshold);
@@ -227,7 +344,10 @@ async function calculateFixed(settings, subtotal, physicalItems) {
   }
   const totalAmount = Number(fixedAmount) + packagingAmount;
   if (!Number.isSafeInteger(totalAmount) || totalAmount < 0) {
-    conflict('مبلغ ارسال معتبر نیست.');
+    throwShippingConflict({
+      reason: SHIPPING_CONFIG_ERROR,
+      diagnostic: 'مبلغ ارسال معتبر نیست.',
+    });
   }
   return {
     shippingAmountInNoor: totalAmount,
@@ -277,13 +397,19 @@ function cartParcel(physicalItems, rate) {
   }
 
   if (!Number.isSafeInteger(weightGrams) || weightGrams < 1) {
-    conflict('وزن کالای فیزیکی برای ارسال ثبت نشده است.');
+    throwShippingConflict({
+      reason: SHIPPING_CONFIG_ERROR,
+      diagnostic: 'وزن کالای فیزیکی برای ارسال ثبت نشده است.',
+    });
   }
 
   const boxTypeId = postexBoxes.shipmentBoxTypeId(baseBoxTypeId, unitCount);
   const box = postexBoxes.resolve(boxTypeId);
   if (!box) {
-    conflict('جعبهٔ کالا تعیین نشده');
+    throwShippingConflict({
+      reason: SHIPPING_CONFIG_ERROR,
+      diagnostic: 'جعبهٔ کالا تعیین نشده',
+    });
   }
 
   return {
@@ -300,26 +426,41 @@ function cartParcel(physicalItems, rate) {
 function acceptedQuoteIrr(value) {
   const totalIrr = Number(value);
   if (!Number.isSafeInteger(totalIrr) || totalIrr < 0) {
-    conflict('مبلغ برآورد ارسال معتبر نیست.');
+    throwShippingConflict({
+      reason: SHIPPING_CONFIG_ERROR,
+      diagnostic: 'مبلغ برآورد ارسال معتبر نیست.',
+    });
   }
   return totalIrr;
 }
 
 async function requestPostexTotal(strapi, parcel, addressSnapshot, overrides) {
   if (!postexQuote.isConfigured(overrides)) {
-    conflict('برآورد هزینهٔ ارسال از پستکس ممکن نیست؛ کلید دسترسی تنظیم نشده است.');
+    throwShippingConflict({
+      reason: SHIPPING_CONFIG_ERROR,
+      diagnostic: 'برآورد هزینهٔ ارسال از پستکس ممکن نیست؛ کلید دسترسی تنظیم نشده است.',
+      strapi,
+    });
   }
 
   const fromCityId = Number(overrides.fromCityId);
   if (!Number.isSafeInteger(fromCityId) || fromCityId < 1) {
-    conflict('مبدأ ارسال برای برآورد پستکس معتبر نیست.');
+    throwShippingConflict({
+      reason: SHIPPING_CONFIG_ERROR,
+      diagnostic: 'مبدأ ارسال برای برآورد پستکس معتبر نیست.',
+      strapi,
+    });
   }
 
   const toCityCode = await localities.carrierCityCode(strapi, {
     cityDocumentId: addressSnapshot?.cityDocumentId,
   });
   if (toCityCode == null) {
-    conflict('شهر گیرنده در جدول محل یافت نشد.');
+    throwShippingConflict({
+      reason: CITY_NOT_FOUND,
+      diagnostic: 'شهر گیرنده در جدول محل یافت نشد.',
+      strapi,
+    });
   }
 
   assertParcelValueCap(parcel.totalValueIrr);
@@ -339,8 +480,14 @@ async function requestPostexTotal(strapi, parcel, addressSnapshot, overrides) {
       overrides,
     );
   } catch (error) {
-    const detail = error instanceof Error && error.message ? ` ${error.message}` : '';
-    conflict(`برآورد هزینهٔ ارسال از پستکس ممکن نیست.${detail}`);
+    const diagnostic = error instanceof Error && error.message
+      ? error.message
+      : 'carrier request failed';
+    throwShippingConflict({
+      reason: CARRIER_UNAVAILABLE,
+      diagnostic,
+      strapi,
+    });
   }
 }
 
@@ -360,6 +507,17 @@ function withCollectionType(overrides, settings) {
 }
 
 async function postexTotalIrr(strapi, physicalItems, addressSnapshot, overrides = {}) {
+  const list = Array.isArray(physicalItems) ? physicalItems : [];
+  return bindContext({
+    strapi,
+    userId: overrides.userId,
+    originId: overrides.originId,
+    productIds: list.map((item) => item.externalId).filter((id) => typeof id === 'string' && id),
+    itemIds: list.map((item) => item.externalId).filter((id) => typeof id === 'string' && id),
+  }, () => postexTotalIrrInContext(strapi, list, addressSnapshot, overrides));
+}
+
+async function postexTotalIrrInContext(strapi, physicalItems, addressSnapshot, overrides) {
   const settings = await strapi.db.query('api::shipping-setting.shipping-setting').findOne({});
   const rate = shippingRate(settings);
   const parcel = cartParcel(physicalItems, rate);
@@ -394,11 +552,17 @@ async function calculatePostex(strapi, settings, subtotal, addressSnapshot, phys
 
   const baseAmount = rialToWholeNoor(totalIrr, rate);
   if (!Number.isSafeInteger(baseAmount) || baseAmount < 0) {
-    conflict('مبلغ برآورد ارسال معتبر نیست.');
+    throwShippingConflict({
+      reason: SHIPPING_CONFIG_ERROR,
+      diagnostic: 'مبلغ برآورد ارسال معتبر نیست.',
+    });
   }
   const amount = baseAmount + packagingAmount;
   if (!Number.isSafeInteger(amount) || amount < 0) {
-    conflict('مبلغ برآورد ارسال معتبر نیست.');
+    throwShippingConflict({
+      reason: SHIPPING_CONFIG_ERROR,
+      diagnostic: 'مبلغ برآورد ارسال معتبر نیست.',
+    });
   }
 
   return {
@@ -409,12 +573,27 @@ async function calculatePostex(strapi, settings, subtotal, addressSnapshot, phys
 }
 
 async function calculate(strapi, items, addressSnapshot, overrides = {}) {
-  const physicalItems = items.filter((item) => item.type === 'product');
+  const list = Array.isArray(items) ? items : [];
+  const physicalItems = list.filter((item) => item.type === 'product');
+  return bindContext({
+    strapi,
+    userId: overrides.userId,
+    originId: overrides.originId,
+    productIds: physicalItems.map((item) => item.externalId).filter((id) => typeof id === 'string' && id),
+    itemIds: list.map((item) => item.externalId).filter((id) => typeof id === 'string' && id),
+  }, () => calculateInContext(strapi, physicalItems, addressSnapshot, overrides));
+}
+
+async function calculateInContext(strapi, physicalItems, addressSnapshot, overrides) {
   if (physicalItems.length === 0) {
     return { shippingAmountInNoor: 0, shippingRuleLabel: 'بدون ارسال', parcelQuotes: [] };
   }
   if (!addressSnapshot) {
-    conflict('آدرس ارسال معتبر نیست.');
+    throwShippingConflict({
+      reason: INVALID_ADDRESS,
+      diagnostic: 'آدرس ارسال معتبر نیست.',
+      strapi,
+    });
   }
 
   const settings = await strapi.db.query('api::shipping-setting.shipping-setting').findOne({});
@@ -434,6 +613,17 @@ module.exports = {
   readMode,
   shippingStamp,
   postexTotalIrr,
+  bindContext,
+  setContext,
+  throwShippingConflict,
+  GENERIC_SHIPPING_MESSAGE,
+  SHIPPING_CONFLICT_REASONS,
+  INVALID_ADDRESS,
+  CITY_NOT_FOUND,
+  VALUE_EXCEEDS_CARRIER_CAP,
+  MULTIPLE_ORIGINS,
+  SHIPPING_CONFIG_ERROR,
+  CARRIER_UNAVAILABLE,
   MODE_FIXED,
   MODE_POSTEX,
 };

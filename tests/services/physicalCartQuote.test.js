@@ -2,9 +2,9 @@
 
 const { addressOf, assertAvailable, quote } = require('../../src/services/physicalCartQuote');
 const postexQuote = require('../../src/services/postexShippingQuote');
+const { GENERIC_SHIPPING_MESSAGE, SHIPPING_CONFIG_ERROR } = require('../../src/services/cartShipping');
 
 const MULTIPLE_ORIGINS = 'اقلام فیزیکی سبد باید از یک مبدأ ارسال باشند.';
-const MISSING_ORIGIN = 'مبدأ ارسال کالای فیزیکی تعیین نشده است.';
 const DEFAULT_RAMSAR = {
   originId: 'ramsar',
   displayName: 'انبار رامسر',
@@ -138,7 +138,8 @@ describe('physical cart quote origin (SHIP-FIX-3)', () => {
     ], 'fixed')).rejects.toMatchObject({
       code: 'CART_CONFLICT',
       status: 409,
-      message: MISSING_ORIGIN,
+      reason: SHIPPING_CONFIG_ERROR,
+      message: GENERIC_SHIPPING_MESSAGE,
     });
   });
 
@@ -154,7 +155,8 @@ describe('physical cart quote origin (SHIP-FIX-3)', () => {
     ], 'postex')).rejects.toMatchObject({
       code: 'CART_CONFLICT',
       status: 409,
-      message: MISSING_ORIGIN,
+      reason: SHIPPING_CONFIG_ERROR,
+      message: GENERIC_SHIPPING_MESSAGE,
     });
     expect(global.fetch).not.toHaveBeenCalled();
   });
@@ -226,7 +228,8 @@ describe('physical cart quote origin (SHIP-FIX-3)', () => {
     await expect(prepareQuote([product], 'fixed')).rejects.toMatchObject({
       code: 'CART_CONFLICT',
       status: 409,
-      message: 'جعبهٔ «شمش» برای ارسال تعیین نشده است.',
+      reason: SHIPPING_CONFIG_ERROR,
+      message: GENERIC_SHIPPING_MESSAGE,
       lineError: {
         externalId: 'prod-box',
         type: 'product',
@@ -241,7 +244,8 @@ describe('physical cart quote origin (SHIP-FIX-3)', () => {
     await expect(prepareQuote([product], 'fixed')).rejects.toMatchObject({
       code: 'CART_CONFLICT',
       status: 409,
-      message: 'وزن «سکه» برای ارسال ثبت نشده است.',
+      reason: SHIPPING_CONFIG_ERROR,
+      message: GENERIC_SHIPPING_MESSAGE,
       lineError: {
         externalId: 'prod-weight',
         type: 'product',
@@ -287,6 +291,7 @@ describe('physical cart quote origin (SHIP-FIX-3)', () => {
     ], 'fixed')).rejects.toMatchObject({
       code: 'CART_CONFLICT',
       status: 409,
+      reason: 'MULTIPLE_ORIGINS',
       message: MULTIPLE_ORIGINS,
     });
   });

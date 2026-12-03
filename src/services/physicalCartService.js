@@ -2,6 +2,7 @@
 
 const stock = require('./stockReservation');
 const pricing = require('./physicalCartQuote');
+const shipping = require('./cartShipping');
 const { confirmPurchase } = require('./byeMoneyPurchaseService');
 const UID = 'api::byemoney-cart.byemoney-cart';
 const CART_LOCK = 1869767795;
@@ -51,7 +52,15 @@ async function prepare(strapi, input) {
     if (!stored && gate.callsPostex) {
       const totalIrr = Number(await pricing.quoteShippingIrr(strapi, gate));
       if (!Number.isSafeInteger(totalIrr) || totalIrr < 0) {
-        stock.conflict('مبلغ برآورد ارسال معتبر نیست.');
+        shipping.throwShippingConflict({
+          reason: shipping.CARRIER_UNAVAILABLE,
+          diagnostic: 'مبلغ برآورد ارسال معتبر نیست.',
+          strapi,
+          userId: gate.userId || input.buyerExternalUserId,
+          productIds: (gate.rows || []).map((row) => row.externalId).filter(Boolean),
+          itemIds: items.map((item) => item.externalId).filter(Boolean),
+          originId: gate.originId ?? null,
+        });
       }
       gate.quotedTotalIrr = totalIrr;
     }

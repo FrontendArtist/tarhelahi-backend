@@ -110,7 +110,21 @@ async function loadSettings(strapi) {
   return strapi.db.query('api::shipping-setting.shipping-setting').findOne({});
 }
 
+function withShippingContext(strapi, userId, items, fn) {
+  const list = Array.isArray(items) ? items : [];
+  return shipping.bindContext({
+    strapi,
+    userId,
+    productIds: list.filter((item) => item?.type === 'product').map((item) => item.externalId).filter(Boolean),
+    itemIds: list.map((item) => item?.externalId).filter(Boolean),
+  }, fn);
+}
+
 async function productFacts(strapi, items) {
+  return withShippingContext(strapi, undefined, items, () => productFactsInContext(strapi, items));
+}
+
+async function productFactsInContext(strapi, items) {
   const records = [];
   const lines = [];
   for (const item of items) {
@@ -131,7 +145,9 @@ async function productFacts(strapi, items) {
       parcelFactors: factors,
     });
   }
-  return { lines, origin: shippingOrigins.resolveCartOrigin(records) };
+  const origin = shippingOrigins.resolveCartOrigin(records);
+  shipping.setContext({ originId: origin?.originId ?? null });
+  return { lines, origin };
 }
 
 function stampFingerprint(input, items, address, facts, stamp) {
@@ -158,10 +174,16 @@ function stampFingerprint(input, items, address, facts, stamp) {
 }
 
 async function fingerprint(strapi, input, items, address) {
+  return withShippingContext(strapi, input?.buyerExternalUserId, items, () =>
+    fingerprintInContext(strapi, input, items, address));
+}
+
+async function fingerprintInContext(strapi, input, items, address) {
   if (!items.some((item) => item.type === 'product')) {
     return stampFingerprint(input, items, address, null, null);
   }
   const facts = await productFacts(strapi, items);
+  shipping.setContext({ originId: facts.origin?.originId ?? null });
   const stamp = shipping.shippingStamp(await loadSettings(strapi));
   return stampFingerprint(input, items, address, facts, stamp);
 }
@@ -178,6 +200,11 @@ function shippingRows(lines) {
 
 /** خواندن اثرانگشت پستکس پیش از قفل. تماس با پستکس اینجا نیست. */
 async function shippingGate(strapi, input, items) {
+  return withShippingContext(strapi, input?.buyerExternalUserId, items, () =>
+    shippingGateInContext(strapi, input, items));
+}
+
+async function shippingGateInContext(strapi, input, items) {
   if (!items.some((item) => item.type === 'product')) {
     return { callsPostex: false, fingerprint: null };
   }
@@ -188,6 +215,7 @@ async function shippingGate(strapi, input, items) {
   const buyer = await buyerProfile(strapi, input.buyerExternalUserId);
   const address = addressOf(buyer, items, false);
   const facts = await productFacts(strapi, items);
+  shipping.setContext({ originId: facts.origin?.originId ?? null });
   const stamp = shipping.shippingStamp(settings);
   const subtotal = facts.lines.reduce((sum, row) => sum + row.discountedPrice * row.quantity, 0);
   const callsPostex = stamp.threshold == null || subtotal < stamp.threshold;
@@ -197,14 +225,32 @@ async function shippingGate(strapi, input, items) {
     rows: shippingRows(facts.lines),
     addressSnapshot: address.addressSnapshot,
     fromCityId: facts.origin.cityId,
+    originId: facts.origin.originId,
+    userId: input.buyerExternalUserId,
   };
 }
 
 function quoteShippingIrr(strapi, gate) {
-  return shipping.postexTotalIrr(strapi, gate.rows, gate.addressSnapshot, { fromCityId: gate.fromCityId });
+  return withShippingContext(strapi, gate?.userId, gate?.rows, () => {
+    shipping.setContext({ originId: gate?.originId ?? null });
+    return shipping.postexTotalIrr(strapi, gate.rows, gate.addressSnapshot, {
+      fromCityId: gate.fromCityId,
+      originId: gate.originId,
+      userId: gate.userId,
+    });
+  });
 }
 
 async function quote(strapi, input, items, buyer, address, options = {}) {
+  return withShippingContext(
+    strapi,
+    buyer?.documentId || input?.buyerExternalUserId,
+    items,
+    () => quoteInContext(strapi, input, items, buyer, address, options),
+  );
+}
+
+async function quoteInContext(strapi, input, items, buyer, address, options = {}) {
   const rows = [];
   const couponItems = [];
   const productRecords = [];
@@ -314,12 +360,14 @@ async function quote(strapi, input, items, buyer, address, options = {}) {
     }
   }
   const origin = shippingOrigins.resolveCartOrigin(productRecords);
+  shipping.setContext({ originId: origin?.originId ?? null });
   const delivery = await shipping.calculate(
     strapi,
     rows,
     address.addressSnapshot,
     {
-      ...(origin ? { fromCityId: origin.cityId } : {}),
+      ...(origin ? { fromCityId: origin.cityId, originId: origin.originId } : {}),
+      userId: buyer?.documentId || input?.buyerExternalUserId,
       ...(options.quotedTotalIrr != null ? { quotedTotalIrr: options.quotedTotalIrr } : {}),
     },
   );
@@ -387,6 +435,12 @@ async function quote(strapi, input, items, buyer, address, options = {}) {
 }
 
 async function assertAvailable(strapi, snapshot) {
+  const items = Array.isArray(snapshot?.items) ? snapshot.items : [];
+  return withShippingContext(strapi, snapshot?.buyerExternalUserId, items, () =>
+    assertAvailableInContext(strapi, snapshot));
+}
+
+async function assertAvailableInContext(strapi, snapshot) {
   const buyer = await buyerProfile(strapi, snapshot.buyerExternalUserId);
   for (const item of snapshot.items.filter((row) => row.type !== 'product')) {
     try {

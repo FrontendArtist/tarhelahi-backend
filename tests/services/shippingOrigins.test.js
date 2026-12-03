@@ -1,6 +1,7 @@
 'use strict';
 
 const shippingOrigins = require('../../src/services/shippingOrigins');
+const { GENERIC_SHIPPING_MESSAGE, SHIPPING_CONFIG_ERROR, MULTIPLE_ORIGINS } = require('../../src/services/cartShipping');
 
 describe('shippingOrigins (SHIP-MULTI-ORIGIN)', () => {
   it('resolves a single shared origin from related city', () => {
@@ -56,7 +57,8 @@ describe('shippingOrigins (SHIP-MULTI-ORIGIN)', () => {
     expect(() => shippingOrigins.resolveCartOrigin([{ title: 'کالا' }])).toThrow(expect.objectContaining({
       code: 'CART_CONFLICT',
       status: 409,
-      message: shippingOrigins.MISSING_ORIGIN_MESSAGE,
+      reason: SHIPPING_CONFIG_ERROR,
+      message: GENERIC_SHIPPING_MESSAGE,
     }));
   });
 
@@ -71,7 +73,8 @@ describe('shippingOrigins (SHIP-MULTI-ORIGIN)', () => {
     )).toThrow(expect.objectContaining({
       code: 'CART_CONFLICT',
       status: 409,
-      message: shippingOrigins.MISSING_ORIGIN_MESSAGE,
+      reason: SHIPPING_CONFIG_ERROR,
+      message: GENERIC_SHIPPING_MESSAGE,
     }));
   });
 
@@ -89,7 +92,8 @@ describe('shippingOrigins (SHIP-MULTI-ORIGIN)', () => {
     ).toThrow(expect.objectContaining({
       code: 'CART_CONFLICT',
       status: 409,
-      message: shippingOrigins.MISSING_ORIGIN_MESSAGE,
+      reason: SHIPPING_CONFIG_ERROR,
+      message: GENERIC_SHIPPING_MESSAGE,
     }));
   });
 
@@ -131,6 +135,7 @@ describe('shippingOrigins (SHIP-MULTI-ORIGIN)', () => {
     ).toThrow(expect.objectContaining({
       code: 'CART_CONFLICT',
       status: 409,
+      reason: MULTIPLE_ORIGINS,
       message: 'اقلام فیزیکی سبد باید از یک مبدأ ارسال باشند.',
     }));
   });
@@ -143,7 +148,8 @@ describe('shippingOrigins (SHIP-MULTI-ORIGIN)', () => {
     ).toThrow(expect.objectContaining({
       code: 'CART_CONFLICT',
       status: 409,
-      message: 'مبدأ ارسال کالای فیزیکی ناقص است.',
+      reason: SHIPPING_CONFIG_ERROR,
+      message: GENERIC_SHIPPING_MESSAGE,
     }));
   });
 });
