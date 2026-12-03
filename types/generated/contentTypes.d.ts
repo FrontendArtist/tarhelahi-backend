@@ -1899,6 +1899,14 @@ export interface ApiShippingSettingShippingSetting
       'api::shipping-setting.shipping-setting'
     > &
       Schema.Attribute.Private;
+    packagingAmountInNoor: Schema.Attribute.BigInteger &
+      Schema.Attribute.SetMinMax<
+        {
+          min: 0;
+        },
+        number
+      > &
+      Schema.Attribute.DefaultTo<'0'>;
     publishedAt: Schema.Attribute.DateTime;
     rialPerNoorForShipping: Schema.Attribute.BigInteger &
       Schema.Attribute.Required &
