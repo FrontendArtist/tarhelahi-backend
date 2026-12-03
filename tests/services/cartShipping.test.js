@@ -484,4 +484,67 @@ describe('cartShipping (SHIP-BOX-TYPE)', () => {
       { weight: 10 },
     )).toThrow('جعبهٔ «شمش» برای ارسال تعیین نشده است.');
   });
+
+  describe('packagingAmountInNoor', () => {
+    it('treats empty and zero packagingAmountInNoor as zero and keeps shippingStamp identical', () => {
+      const base = {
+        costMode: 'fixed',
+        fixedAmountInNoor: '40',
+        freeShippingThresholdInNoor: '100',
+        rialPerNoorForShipping: '10000',
+      };
+      const expectedStamp = { costMode: 'fixed', rate: 10000, threshold: 100, fixedAmount: 40 };
+      expect(cartShipping.shippingStamp(base)).toEqual(expectedStamp);
+      expect(cartShipping.shippingStamp({ ...base, packagingAmountInNoor: null })).toEqual(expectedStamp);
+      expect(cartShipping.shippingStamp({ ...base, packagingAmountInNoor: '' })).toEqual(expectedStamp);
+      expect(cartShipping.shippingStamp({ ...base, packagingAmountInNoor: '0' })).toEqual(expectedStamp);
+      expect(cartShipping.shippingStamp({ ...base, packagingAmountInNoor: 0 })).toEqual(expectedStamp);
+      expect(cartShipping.shippingStamp({ ...base, packagingAmountInNoor: '15' })).toEqual({
+        ...expectedStamp,
+        packagingAmount: 15,
+      });
+    });
+
+    it('adds string packagingAmountInNoor in fixed mode and keeps free shipping at zero', async () => {
+      const strapi = settingsQuery({
+        costMode: 'fixed',
+        fixedAmountInNoor: '40',
+        packagingAmountInNoor: '15',
+        freeShippingThresholdInNoor: '100',
+        rialPerNoorForShipping: '10000',
+      });
+
+      const paid = await cartShipping.calculate(strapi, [product(30)], { city: 'تهران' });
+      expect(paid).toMatchObject({ shippingAmountInNoor: 55, shippingRuleLabel: 'ارسال ثابت داخلی' });
+      expect(paid.parcelQuotes[0].declaredValueIrr).toBe(300000);
+
+      const free = await cartShipping.calculate(strapi, [product(100)], { city: 'تهران' });
+      expect(free).toMatchObject({ shippingAmountInNoor: 0, shippingRuleLabel: 'ارسال رایگان' });
+    });
+
+    it('adds packagingAmountInNoor after rial-to-noor conversion in postex mode', async () => {
+      process.env.POSTEX_API_KEY = 'test-key';
+      const fetchImpl = jest.fn(async () => ({
+        ok: true,
+        text: async () => JSON.stringify({ total_cost: 250_000 }),
+      }));
+      const strapi = settingsQuery(
+        {
+          costMode: 'postex',
+          packagingAmountInNoor: '12',
+          rialPerNoorForShipping: 10000,
+        },
+        [{ documentId: 'city-mashhad', externalId: 200 }],
+      );
+
+      const result = await cartShipping.calculate(
+        strapi,
+        [product(30)],
+        { city: 'مشهد', province: 'خراسان رضوی', cityDocumentId: 'city-mashhad' },
+        { fetchImpl, fromCityId: 573 },
+      );
+      expect(result).toMatchObject({ shippingAmountInNoor: 37, shippingRuleLabel: 'برآورد پستکس' });
+      expect(result.parcelQuotes[0].declaredValueIrr).toBe(300000);
+    });
+  });
 });
