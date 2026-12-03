@@ -15,7 +15,7 @@ function createStrapi(origin) {
         return {
           findOne: async ({ where, select } = {}) => {
             expect(select).toEqual(['id']);
-            expect(where).toEqual({ originId: 'ramsar' });
+            expect(where).toEqual({ originId: 'tabriz' });
             return origin;
           },
         };
@@ -31,7 +31,7 @@ describe('product shipping origin lifecycle', () => {
     global.strapi = previous;
   });
 
-  it('defaults a new product to ramsar when shippingOrigin is omitted', async () => {
+  it('defaults a new product to tabriz when shippingOrigin is omitted', async () => {
     global.strapi = createStrapi({ id: 41 });
     const data = { title: 'کالا' };
 

@@ -94,10 +94,34 @@ describe('postexLocalitySync', () => {
     expect(created).toHaveLength(1);
   });
 
+  it('creates tabriz city when missing', async () => {
+    const created = [];
+    const strapi = {
+      db: {
+        query: () => ({
+          findOne: jest.fn(async () => null),
+          create: jest.fn(async ({ data }) => {
+            const row = { id: 1, ...data };
+            created.push(row);
+            return row;
+          }),
+        }),
+      },
+    };
+
+    const city = await postexLocality.ensureTabrizCity(strapi);
+    expect(city).toEqual({
+      id: 1,
+      externalId: postexLocality.TABRIZ_CITY_ID,
+      name: postexLocality.TABRIZ_CITY_NAME,
+    });
+    expect(created).toHaveLength(1);
+  });
+
   it('bootstraps full sync when provinces empty even if a city already exists', async () => {
     const provinces = new Map();
     const cities = new Map([
-      [1, { id: 1, externalId: 573, name: 'رامسر' }],
+      [1, { id: 1, externalId: 74, name: 'تبریز' }],
     ]);
     let provinceSeq = 1;
     let citySeq = 2;
@@ -145,7 +169,7 @@ describe('postexLocalitySync', () => {
         {
           id: 2,
           name: 'مازندران',
-          cities: [{ id: 573, name: 'رامسر' }, { id: 555, name: 'ساری' }],
+          cities: [{ id: 74, name: 'تبریز' }, { id: 555, name: 'ساری' }],
         },
       ],
     }));

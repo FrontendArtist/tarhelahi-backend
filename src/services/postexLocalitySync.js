@@ -11,6 +11,8 @@ const PROVINCE_UID = 'api::province.province';
 const CITY_UID = 'api::city.city';
 const RAMSAR_CITY_ID = 573;
 const RAMSAR_CITY_NAME = 'رامسر';
+const TABRIZ_CITY_ID = 74;
+const TABRIZ_CITY_NAME = 'تبریز';
 
 function configFromEnv(overrides = {}) {
   const apiKey = overrides.apiKey ?? process.env.POSTEX_API_KEY ?? '';
@@ -104,17 +106,27 @@ async function upsertCity(strapi, externalId, name, provinceDbId) {
   return strapi.db.query(CITY_UID).create({ data });
 }
 
-/** ایجاد حداقلی شهر رامسر وقتی همگام‌سازی کامل ممکن نیست. */
-async function ensureRamsarCity(strapi) {
+/** ایجاد حداقلی یک شهر در صورت نبود (برای bootstrap). */
+async function ensureCity(strapi, externalId, name) {
   const existing = await strapi.db.query(CITY_UID).findOne({
-    where: { externalId: RAMSAR_CITY_ID },
+    where: { externalId },
   });
   if (existing) {
     return existing;
   }
   return strapi.db.query(CITY_UID).create({
-    data: { externalId: RAMSAR_CITY_ID, name: RAMSAR_CITY_NAME },
+    data: { externalId, name },
   });
+}
+
+/** ایجاد حداقلی شهر رامسر وقتی همگام‌سازی کامل ممکن نیست. */
+function ensureRamsarCity(strapi) {
+  return ensureCity(strapi, RAMSAR_CITY_ID, RAMSAR_CITY_NAME);
+}
+
+/** ایجاد حداقلی شهر تبریز وقتی همگام‌سازی کامل ممکن نیست. */
+function ensureTabrizCity(strapi) {
+  return ensureCity(strapi, TABRIZ_CITY_ID, TABRIZ_CITY_NAME);
 }
 
 /**
@@ -165,8 +177,8 @@ async function syncFromPostex(strapi, overrides = {}) {
 }
 
 /**
- * اگر کلید هست و استان‌ها خالی‌اند (حتی با شهر bootstrap مثل رامسر) → همگام کامل؛
- * همیشه رامسر را تضمین می‌کند.
+ * اگر کلید هست و استان‌ها خالی‌اند (حتی با شهر bootstrap مثل تبریز) → همگام کامل؛
+ * همیشه تبریز را تضمین می‌کند.
  */
 async function ensureLocalityBootstrap(strapi, overrides = {}) {
   await migrateLegacyPostexIdColumn(strapi);
@@ -176,7 +188,7 @@ async function ensureLocalityBootstrap(strapi, overrides = {}) {
       await syncFromPostex(strapi, overrides);
     }
   }
-  return ensureRamsarCity(strapi);
+  return ensureTabrizCity(strapi);
 }
 
 module.exports = {
@@ -184,9 +196,12 @@ module.exports = {
   CITY_UID,
   RAMSAR_CITY_ID,
   RAMSAR_CITY_NAME,
+  TABRIZ_CITY_ID,
+  TABRIZ_CITY_NAME,
   isConfigured,
   syncFromPostex,
   ensureRamsarCity,
+  ensureTabrizCity,
   ensureLocalityBootstrap,
   migrateLegacyPostexIdColumn,
 };

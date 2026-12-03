@@ -12,12 +12,12 @@ const { conflict } = require('./stockReservation');
 const postexLocality = require('./postexLocalitySync');
 
 const UID = 'api::shipping-origin.shipping-origin';
-const DEFAULT_ORIGIN_ID = 'ramsar';
-const FALLBACK_RAMSAR = Object.freeze({
+const DEFAULT_ORIGIN_ID = 'tabriz';
+const FALLBACK_TABRIZ = Object.freeze({
   originId: DEFAULT_ORIGIN_ID,
-  displayName: 'رامسر',
-  cityId: postexLocality.RAMSAR_CITY_ID,
-  cityName: postexLocality.RAMSAR_CITY_NAME,
+  displayName: 'تبریز',
+  cityId: postexLocality.TABRIZ_CITY_ID,
+  cityName: postexLocality.TABRIZ_CITY_NAME,
 });
 
 function normalizeOrigin(raw) {
@@ -98,15 +98,15 @@ async function loadDefaultOrigin(strapi) {
       where: { originId: DEFAULT_ORIGIN_ID },
       populate: { city: true },
     });
-    return normalizeOrigin(existing) || { ...FALLBACK_RAMSAR };
+    return normalizeOrigin(existing) || { ...FALLBACK_TABRIZ };
   } catch {
-    return { ...FALLBACK_RAMSAR };
+    return { ...FALLBACK_TABRIZ };
   }
 }
 
-/** ایجاد مبدأ پیش‌فرض رامسر در صورت نبود (فقط bootstrap). */
+/** ایجاد مبدأ پیش‌فرض تبریز در صورت نبود (فقط bootstrap). */
 async function ensureDefaultOrigin(strapi) {
-  const city = await postexLocality.ensureRamsarCity(strapi);
+  const city = await postexLocality.ensureTabrizCity(strapi);
   const existing = await strapi.db.query(UID).findOne({
     where: { originId: DEFAULT_ORIGIN_ID },
     populate: { city: true },
@@ -119,7 +119,7 @@ async function ensureDefaultOrigin(strapi) {
         where: { id: existing.id },
         data: {
           city: city.id,
-          displayName: existing.displayName || FALLBACK_RAMSAR.displayName,
+          displayName: existing.displayName || FALLBACK_TABRIZ.displayName,
         },
       });
     }
@@ -129,7 +129,7 @@ async function ensureDefaultOrigin(strapi) {
   return strapi.db.query(UID).create({
     data: {
       originId: DEFAULT_ORIGIN_ID,
-      displayName: FALLBACK_RAMSAR.displayName,
+      displayName: FALLBACK_TABRIZ.displayName,
       city: city.id,
     },
   });
@@ -138,7 +138,7 @@ async function ensureDefaultOrigin(strapi) {
 module.exports = {
   UID,
   DEFAULT_ORIGIN_ID,
-  FALLBACK_RAMSAR,
+  FALLBACK_TABRIZ,
   MISSING_ORIGIN_MESSAGE,
   normalizeOrigin,
   resolveCartOrigin,

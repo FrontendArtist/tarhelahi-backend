@@ -4,7 +4,7 @@ const { errors } = require('@strapi/utils');
 const shippingOrigins = require('../../../../services/shippingOrigins');
 
 const EMPTY_ORIGIN_MESSAGE = 'مبدأ ارسال کالا نمی‌تواند خالی باشد.';
-const MISSING_DEFAULT_MESSAGE = 'مبدأ پیش‌فرض رامسر پیدا نشد.';
+const MISSING_DEFAULT_MESSAGE = 'مبدأ پیش‌فرض تبریز پیدا نشد.';
 
 function asList(value) {
   if (value == null) return [];
