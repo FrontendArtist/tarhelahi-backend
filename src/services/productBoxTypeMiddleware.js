@@ -6,7 +6,30 @@ const postexBoxes = require('./postexBoxes');
 const PRODUCT_UID = 'api::product.product';
 
 /**
- * انتشار کالا بدون جعبهٔ استاندارد پستکس ممنوع است (SHIP-BOX-TYPE).
+ * بررسی عددی و مثبت‌بودن مقدار (عدد یا رشتهٔ عددی متناهی و بزرگ‌تر از صفر).
+ */
+function isPositiveFiniteNumber(value) {
+  if (typeof value === 'number') {
+    return Number.isFinite(value) && value > 0;
+  }
+  if (typeof value === 'string') {
+    const trimmed = value.trim();
+    if (!trimmed) return false;
+    const num = Number(trimmed);
+    return Number.isFinite(num) && num > 0;
+  }
+  return false;
+}
+
+function resolveField(data, row, field) {
+  if (data && typeof data === 'object' && Object.prototype.hasOwnProperty.call(data, field)) {
+    return data[field];
+  }
+  return row?.[field];
+}
+
+/**
+ * انتشار کالا بدون جعبهٔ استاندارد پستکس، وزن معتبر یا قیمت معتبر ممنوع است (SHIP-BOX-TYPE).
  */
 function documentMiddleware(strapi) {
   return async (context, next) => {
@@ -32,6 +55,16 @@ function documentMiddleware(strapi) {
     const boxTypeId = fromParams != null ? fromParams : row?.boxTypeId;
     if (!postexBoxes.resolve(boxTypeId)) {
       throw new errors.ValidationError('جعبهٔ کالا تعیین نشده');
+    }
+
+    const weight = resolveField(context.params?.data, row, 'weight');
+    if (!isPositiveFiniteNumber(weight)) {
+      throw new errors.ValidationError('وزن کالا باید بیشتر از صفر ثبت شود.');
+    }
+
+    const price = resolveField(context.params?.data, row, 'price');
+    if (!isPositiveFiniteNumber(price)) {
+      throw new errors.ValidationError('قیمت کالا باید بیشتر از صفر ثبت شود.');
     }
 
     return next();
