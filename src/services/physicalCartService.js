@@ -33,7 +33,14 @@ async function preview(strapi, input) {
   const buyer = await pricing.buyerProfile(strapi, input.buyerExternalUserId);
   const address = pricing.addressOf(buyer, items, true);
   const snapshot = await pricing.quote(strapi, input, items, buyer, address);
-  const { cartId, reservationId, buyerExternalUserId, ...response } = snapshot;
+  const { cartId, reservationId, buyerExternalUserId, estimatedCarrierCostIrr, ...response } = snapshot;
+  const stripCost = ({ unitSupplyCostAmount, unitSupplyCostCurrency, ...rest }) => rest;
+  if (Array.isArray(response.items)) {
+    response.items = response.items.map(stripCost);
+  }
+  if (Array.isArray(response.courses)) {
+    response.courses = response.courses.map(stripCost);
+  }
   return response;
 }
 

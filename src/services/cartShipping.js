@@ -340,7 +340,13 @@ async function calculateFixed(settings, subtotal, physicalItems) {
   }
   const parcelQuotes = attachDeclaredValues(physicalItems, rate);
   if (threshold != null && subtotal >= Number(threshold)) {
-    return { shippingAmountInNoor: 0, shippingRuleLabel: 'ارسال رایگان', parcelQuotes };
+    return {
+      shippingAmountInNoor: 0,
+      packagingAmountInNoor: 0,
+      estimatedCarrierCostIrr: null,
+      shippingRuleLabel: 'ارسال رایگان',
+      parcelQuotes,
+    };
   }
   const totalAmount = Number(fixedAmount) + packagingAmount;
   if (!Number.isSafeInteger(totalAmount) || totalAmount < 0) {
@@ -351,6 +357,8 @@ async function calculateFixed(settings, subtotal, physicalItems) {
   }
   return {
     shippingAmountInNoor: totalAmount,
+    packagingAmountInNoor: packagingAmount,
+    estimatedCarrierCostIrr: null,
     shippingRuleLabel: 'ارسال ثابت داخلی',
     parcelQuotes,
   };
@@ -538,6 +546,8 @@ async function calculatePostex(strapi, settings, subtotal, addressSnapshot, phys
   if (threshold != null && subtotal >= Number(threshold)) {
     return {
       shippingAmountInNoor: 0,
+      packagingAmountInNoor: 0,
+      estimatedCarrierCostIrr: null,
       shippingRuleLabel: 'ارسال رایگان',
       parcelQuotes: attachDeclaredValues(physicalItems, rate),
     };
@@ -567,6 +577,8 @@ async function calculatePostex(strapi, settings, subtotal, addressSnapshot, phys
 
   return {
     shippingAmountInNoor: amount,
+    packagingAmountInNoor: packagingAmount,
+    estimatedCarrierCostIrr: totalIrr,
     shippingRuleLabel: 'برآورد پستکس',
     parcelQuotes: attachDeclaredValues(physicalItems, rate),
   };
@@ -586,7 +598,13 @@ async function calculate(strapi, items, addressSnapshot, overrides = {}) {
 
 async function calculateInContext(strapi, physicalItems, addressSnapshot, overrides) {
   if (physicalItems.length === 0) {
-    return { shippingAmountInNoor: 0, shippingRuleLabel: 'بدون ارسال', parcelQuotes: [] };
+    return {
+      shippingAmountInNoor: 0,
+      packagingAmountInNoor: 0,
+      estimatedCarrierCostIrr: null,
+      shippingRuleLabel: 'بدون ارسال',
+      parcelQuotes: [],
+    };
   }
   if (!addressSnapshot) {
     throwShippingConflict({

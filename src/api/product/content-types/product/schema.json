@@ -60,7 +60,15 @@
       "type": "decimal"
     },
     "purchasePrice": {
-      "type": "decimal"
+      "type": "decimal",
+      "private": true
+    },
+    "purchasePriceCurrency": {
+      "type": "enumeration",
+      "enum": [
+        "IRR"
+      ],
+      "private": true
     },
     "discountPercent": {
       "type": "integer",

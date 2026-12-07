@@ -129,6 +129,8 @@ async function quote(strapi, input) {
       itemDiscountInNoor: basePrice - price,
       couponDiscountInNoor: 0,
       priceInNoor: price,
+      unitSupplyCostAmount: null,
+      unitSupplyCostCurrency: null,
     });
   }
   const code = input.couponCode?.trim().toUpperCase() || null;
@@ -162,13 +164,14 @@ async function preview(strapi, input) {
   }
   validateSelection(input);
   const snapshot = await quote(strapi, input);
+  const courses = snapshot.items.map(({ unitSupplyCostAmount, unitSupplyCostCurrency, ...rest }) => rest);
   return {
     couponCode: snapshot.couponCode,
     originalTotalInNoor: snapshot.items.reduce((s, i) => s + i.basePriceInNoor, 0),
     itemDiscountInNoor: snapshot.items.reduce((s, i) => s + i.itemDiscountInNoor, 0),
     couponDiscountInNoor: snapshot.items.reduce((s, i) => s + i.couponDiscountInNoor, 0),
     priceInNoor: snapshot.items.reduce((s, i) => s + i.priceInNoor, 0),
-    courses: snapshot.items,
+    courses,
   };
 }
 async function prepare(strapi, input) {

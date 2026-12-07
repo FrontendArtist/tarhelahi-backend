@@ -54,7 +54,13 @@ describe('cartShipping (SHIP-BOX-TYPE)', () => {
 
   it('returns zero for carts without physical items', async () => {
     const result = await cartShipping.calculate(settingsQuery({}), [{ type: 'course' }], null);
-    expect(result).toEqual({ shippingAmountInNoor: 0, shippingRuleLabel: 'بدون ارسال', parcelQuotes: [] });
+    expect(result).toEqual({
+      shippingAmountInNoor: 0,
+      packagingAmountInNoor: 0,
+      estimatedCarrierCostIrr: null,
+      shippingRuleLabel: 'بدون ارسال',
+      parcelQuotes: [],
+    });
   });
 
   it('keeps fixed mode and free-shipping threshold', async () => {

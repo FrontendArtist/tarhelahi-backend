@@ -169,7 +169,8 @@ test('prepare و پیش‌نمایش فصل محاسبهٔ مشترک و ترت�
   const f = fixture();
   const preview = await service.preview(f.strapi, f.input);
   const snapshot = await service.prepare(f.strapi, f.input);
-  expect(snapshot.items).toEqual(preview.courses);
+  expect(snapshot.items.map(({ unitSupplyCostAmount, unitSupplyCostCurrency, ...rest }) => rest)).toEqual(preview.courses);
+  expect(preview.courses[0].unitSupplyCostAmount).toBeUndefined();
   expect(await service.prepare(f.strapi, f.input)).toEqual(snapshot);
 });
 

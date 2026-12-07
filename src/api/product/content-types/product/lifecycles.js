@@ -47,12 +47,35 @@ async function defaultOriginId() {
   return row?.id ?? null;
 }
 
+function normalizeSupplyCostCurrency(data) {
+  if (!data || typeof data !== 'object') return;
+  const hasCost = Object.prototype.hasOwnProperty.call(data, 'purchasePrice');
+  const hasCurrency = Object.prototype.hasOwnProperty.call(data, 'purchasePriceCurrency');
+
+  if (hasCurrency && data.purchasePriceCurrency != null && data.purchasePriceCurrency !== '') {
+    if (data.purchasePriceCurrency !== 'IRR') {
+      throw new errors.ValidationError('واحد هزینه تأمین فقط IRR مجاز است.');
+    }
+  }
+
+  if (hasCost && data.purchasePrice != null && data.purchasePrice !== '') {
+    const num = Number(data.purchasePrice);
+    if (!Number.isFinite(num) || num < 0) {
+      throw new errors.ValidationError('هزینه تأمین نمی‌تواند منفی باشد.');
+    }
+    if (!hasCurrency || data.purchasePriceCurrency == null || data.purchasePriceCurrency === '') {
+      data.purchasePriceCurrency = 'IRR';
+    }
+  }
+}
+
 module.exports = {
   async beforeCreate(event) {
     const data = event?.params?.data;
     if (!data || typeof data !== 'object') {
       throw new errors.ValidationError(EMPTY_ORIGIN_MESSAGE);
     }
+    normalizeSupplyCostCurrency(data);
     if (hasRelationTarget(data.shippingOrigin)) return;
 
     const id = await defaultOriginId();
@@ -64,6 +87,7 @@ module.exports = {
   async beforeUpdate(event) {
     const data = event?.params?.data;
     if (!data || typeof data !== 'object') return;
+    normalizeSupplyCostCurrency(data);
     if (!Object.prototype.hasOwnProperty.call(data, 'shippingOrigin')) return;
     if (isUntouchedRelationDiff(data.shippingOrigin)) return;
     if (!hasRelationTarget(data.shippingOrigin)) {

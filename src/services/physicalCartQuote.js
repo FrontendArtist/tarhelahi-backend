@@ -102,6 +102,24 @@ function money(value) {
   return value;
 }
 
+function readSupplyCostAmount(record) {
+  if (record?.purchasePrice == null || String(record.purchasePrice).trim() === '') {
+    return null;
+  }
+  const amount = Number(record.purchasePrice);
+  if (!Number.isFinite(amount) || amount < 0) {
+    return null;
+  }
+  return amount;
+}
+
+function readSupplyCostCurrency(record) {
+  if (readSupplyCostAmount(record) === null) {
+    return null;
+  }
+  return record?.purchasePriceCurrency === 'IRR' ? 'IRR' : 'IRR';
+}
+
 function couponCode(input) {
   return input.couponCode?.trim().toUpperCase() || null;
 }
@@ -332,6 +350,8 @@ async function quoteInContext(strapi, input, items, buyer, address, options = {}
       lineTotalInNoor,
       // قیمت واحد پس از تخفیف کاتالوگ فقط ورودی سرویس ارسال است؛ تخفیف سفارش تقسیم نمی‌شود.
       discountedUnitPriceInNoor: price,
+      unitSupplyCostAmount: item.type === 'product' ? readSupplyCostAmount(record) : null,
+      unitSupplyCostCurrency: item.type === 'product' ? readSupplyCostCurrency(record) : null,
       ...(item.type === 'product'
         ? { parcelFactors: shipping.requireProductParcelOrConflict(item, record) }
         : {}),
@@ -381,7 +401,7 @@ async function quoteInContext(strapi, input, items, buyer, address, options = {}
       ? couponItemDiscounts.get(index)
       : (couponItemDiscounts.get(`${row.type}:${row.externalId}`) || 0);
     const rowPriceInNoor = money(row.lineTotalInNoor - rowCatalogDiscount - rowCouponDiscount);
-    const { discountedUnitPriceInNoor, parcelFactors, ...cleanRow } = row;
+    const { discountedUnitPriceInNoor, parcelFactors, unitSupplyCostAmount, unitSupplyCostCurrency, ...cleanRow } = row;
     const quotedParcel = parcelByExternalId.get(row.externalId);
     const parcel = quotedParcel
       ? {
@@ -411,6 +431,8 @@ async function quoteInContext(strapi, input, items, buyer, address, options = {}
       itemDiscountInNoor: rowCatalogDiscount,
       couponDiscountInNoor: rowCouponDiscount,
       priceInNoor: rowPriceInNoor,
+      unitSupplyCostAmount: unitSupplyCostAmount ?? null,
+      unitSupplyCostCurrency: unitSupplyCostCurrency ?? null,
       ...(parcel ? { parcel } : {}),
     };
   });

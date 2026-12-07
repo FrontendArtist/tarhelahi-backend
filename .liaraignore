@@ -18,6 +18,7 @@ scripts/
 exports/
 storage/exports/
 public/uploads/*
+public/uploads/exports/
 !public/uploads/.gitkeep
 test-sms.js
 course_data.json
