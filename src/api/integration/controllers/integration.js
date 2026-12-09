@@ -296,20 +296,23 @@ module.exports = {
     );
 
     const basePriceNoor = Number(product.price ?? 0);
-    let purchasePriceNoor = null;
+    // purchasePrice هزینه تأمین ریالی است، نه قیمت نور. مصرف‌کننده نباید آن را نور حساب کند.
+    let unitSupplyCostAmount = null;
+    let unitSupplyCostCurrency = null;
 
     if (product.purchasePrice != null && product.purchasePrice !== '') {
-      const parsedPurchase = Number(product.purchasePrice);
-      if (isNaN(parsedPurchase) || parsedPurchase < 0) {
-        return ctx.badRequest('purchasePrice must be a non-negative Noor amount');
+      const parsedCost = Number(product.purchasePrice);
+      if (!Number.isFinite(parsedCost) || parsedCost < 0) {
+        return ctx.badRequest('unitSupplyCostAmount must be a non-negative IRR amount');
       }
-      purchasePriceNoor = parsedPurchase;
-
-      if (purchasePriceNoor > basePriceNoor) {
-        strapi.log?.warn?.(
-          `[getProduct] Product ${product.documentId} purchasePriceNoor (${purchasePriceNoor}) is greater than priceNoor (${basePriceNoor})`
-        );
+      const currency = product.purchasePriceCurrency == null || product.purchasePriceCurrency === ''
+        ? 'IRR'
+        : product.purchasePriceCurrency;
+      if (currency !== 'IRR') {
+        return ctx.badRequest('unitSupplyCostCurrency must be IRR');
       }
+      unitSupplyCostAmount = parsedCost;
+      unitSupplyCostCurrency = 'IRR';
     }
 
     return ctx.send({
@@ -320,7 +323,8 @@ module.exports = {
       title: product.title,
       slug: product.slug,
       priceNoor: basePriceNoor,
-      purchasePriceNoor,
+      unitSupplyCostAmount,
+      unitSupplyCostCurrency,
       stock: Number(product.stock ?? 0),
       published: isPublished,
       available: isAvailable,
