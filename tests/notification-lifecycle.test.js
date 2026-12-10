@@ -91,7 +91,13 @@ function createMockStrapi({ orders = [], messages = [], contactMessages = [], us
         }
         if (uid === 'plugin::users-permissions.user') {
           return {
-            findOne: async ({ where }) => {
+            findOne: async ({ where = {} }) => {
+              if (where.documentId !== undefined) {
+                return users.find((u) => u.documentId === where.documentId) || null;
+              }
+              if (where.id !== undefined) {
+                return users.find((u) => u.id === where.id) || null;
+              }
               const orConds = where.$or || [];
               return (
                 users.find((u) =>
@@ -227,5 +233,142 @@ test('پاسخ پشتیبانی در contact-message اعلان support_reply م
   assert.equal(notifications.length, 1);
   assert.equal(notifications[0].type, 'support_reply');
   assert.equal(notifications[0].users_permissions_user, 12);
+});
+
+test('upsertExternalNotification کاربر را با documentId پیدا می‌کند، ضدتکرار است و با تغییر وضعیت اعلان قبلی را خوانده می‌کند', async () => {
+  const { notifications, service } = createMockStrapi({
+    users: [{ id: 21, documentId: 'user-doc-21' }],
+  });
+
+  const first = await service.upsertExternalNotification({
+    externalUserId: 'user-doc-21',
+    type: 'confirmed',
+    title: 'سفارش شما ثبت شد',
+    message: 'سفارش در حال آماده‌سازی است.',
+    link: '/profile/orders/cart:abc',
+    rawId: 'cart:abc',
+    eventKey: 'cart:abc_confirmed',
+  });
+  assert.equal(first.status, 'ok');
+  assert.equal(notifications.length, 1);
+  assert.equal(notifications[0].users_permissions_user, 21);
+
+  // تکرار همان رویداد با همان پیام نباید رکورد جدید بسازد
+  await service.upsertExternalNotification({
+    externalUserId: 'user-doc-21',
+    type: 'confirmed',
+    title: 'سفارش شما ثبت شد',
+    message: 'سفارش در حال آماده‌سازی است.',
+    link: '/profile/orders/cart:abc',
+    rawId: 'cart:abc',
+    eventKey: 'cart:abc_confirmed',
+  });
+  assert.equal(notifications.length, 1);
+
+  // ارسال مرسوله -> اعلان قبلی با همان rawId خودکار خوانده می‌شود
+  await service.upsertExternalNotification({
+    externalUserId: 'user-doc-21',
+    type: 'shipped',
+    title: 'سفارش ارسال شد',
+    message: 'کد رهگیری: 123456',
+    link: '/profile/orders/cart:abc',
+    rawId: 'cart:abc',
+    eventKey: 'cart:abc:shipped:123456',
+  });
+  assert.equal(notifications.length, 2);
+  assert.equal(notifications[0].isRead, true);
+  assert.equal(notifications[1].type, 'shipped');
+  assert.equal(notifications[1].isRead, false);
+
+  // تحویل مرسوله -> اعلان ارسال خوانده می‌شود
+  await service.upsertExternalNotification({
+    externalUserId: 'user-doc-21',
+    type: 'delivered',
+    title: 'سفارش تحویل داده شد',
+    message: 'مرسوله تحویل داده شد.',
+    link: '/profile/orders/cart:abc',
+    rawId: 'cart:abc',
+    eventKey: 'cart:abc:delivered',
+  });
+  assert.equal(notifications.length, 3);
+  assert.equal(notifications[1].isRead, true);
+  assert.equal(notifications[2].type, 'delivered');
+});
+
+test('upsertExternalNotification تایپ نامعتبر، فیلد خالی و لینک غیرایمن را رد می‌کند', async () => {
+  const { service } = createMockStrapi({
+    users: [{ id: 22, documentId: 'user-doc-22' }],
+  });
+
+  const badType = await service.upsertExternalNotification({
+    externalUserId: 'user-doc-22',
+    type: 'unknown_type',
+    title: 'عنوان',
+    message: 'متن',
+    eventKey: 'k1',
+  });
+  assert.equal(badType.status, 'invalid');
+
+  const missingKey = await service.upsertExternalNotification({
+    externalUserId: 'user-doc-22',
+    type: 'shipped',
+    title: 'عنوان',
+    message: 'متن',
+    eventKey: '',
+  });
+  assert.equal(missingKey.status, 'invalid');
+
+  const unsafeLink = await service.upsertExternalNotification({
+    externalUserId: 'user-doc-22',
+    type: 'shipped',
+    title: 'عنوان',
+    message: 'متن',
+    link: 'https://evil.com/phish',
+    eventKey: 'k2',
+  });
+  assert.equal(unsafeLink.status, 'invalid');
+
+  const protoRelativeLink = await service.upsertExternalNotification({
+    externalUserId: 'user-doc-22',
+    type: 'shipped',
+    title: 'عنوان',
+    message: 'متن',
+    link: '//evil.com',
+    eventKey: 'k3',
+  });
+  assert.equal(protoRelativeLink.status, 'invalid');
+});
+
+test('notifyByeMoneyCartCommitted برای سبد دیجیتال، فیزیکی و ترکیبی لینک و متن درست می‌سازد', async () => {
+  const { notifications, service } = createMockStrapi({
+    users: [{ id: 30, documentId: 'buyer-30' }],
+  });
+
+  await service.notifyByeMoneyCartCommitted({
+    cartId: '11111111-1111-1111-1111-111111111111',
+    buyerExternalUserId: 'buyer-30',
+    items: [{ type: 'course', title: 'دوره اول' }],
+  });
+  assert.equal(notifications[0].link, '/profile/purchases');
+  assert.match(notifications[0].notifMessage, /دوره اول/);
+
+  await service.notifyByeMoneyCartCommitted({
+    cartId: '22222222-2222-2222-2222-222222222222',
+    buyerExternalUserId: 'buyer-30',
+    items: [{ type: 'product', title: 'کتاب طرح الهی' }],
+  });
+  assert.equal(notifications[1].link, '/profile/orders/cart:22222222-2222-2222-2222-222222222222');
+  assert.match(notifications[1].notifMessage, /آماده‌سازی برای ارسال/);
+
+  await service.notifyByeMoneyCartCommitted({
+    cartId: '33333333-3333-3333-3333-333333333333',
+    buyerExternalUserId: 'buyer-30',
+    items: [
+      { type: 'course', title: 'دوره دوم' },
+      { type: 'product', title: 'بسته آموزشی' },
+    ],
+  });
+  assert.equal(notifications[2].link, '/profile/orders/cart:33333333-3333-3333-3333-333333333333');
+  assert.match(notifications[2].notifMessage, /دسترسی دوره‌های سفارش شما فعال شد/);
 });
 

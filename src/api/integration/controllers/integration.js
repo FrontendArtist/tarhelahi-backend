@@ -373,6 +373,18 @@ module.exports = {
       const payload = ctx.request.body;
       const result = await byeMoneyPurchaseService.confirmPurchase(payload);
 
+      if (result.httpStatus === 200 && result.response?.status === 'granted' && typeof strapi?.service === 'function') {
+        try {
+          await strapi.service('api::notification.notification')?.notifyByeMoneySinglePurchase({
+            purchaseId: result.response.purchaseId,
+            buyerExternalUserId: payload?.buyerExternalUserId || payload?.strapiUserId,
+            title: payload?.snapshot?.title || payload?.item?.title || null,
+          });
+        } catch (notifErr) {
+          strapi.log?.error?.(`[ByeMoney Purchase Notification] Failed: ${notifErr?.message || notifErr}`);
+        }
+      }
+
       ctx.status = result.httpStatus;
       ctx.body = result.response;
       return ctx.body;
@@ -392,5 +404,28 @@ module.exports = {
       };
       return ctx.body;
     }
+  },
+
+  /**
+   * POST /api/integrations/byemoney/v1/notifications
+   * Receives post-purchase / payment / shipping notification events from ByeMoney.
+   */
+  async createNotification(ctx) {
+    const body = ctx.request.body || {};
+    const res = await strapi.service('api::notification.notification').upsertExternalNotification(body);
+
+    if (res.status === 'invalid') {
+      return ctx.badRequest(res.message);
+    }
+    if (res.status === 'user_not_found') {
+      return ctx.notFound('کاربر یافت نشد.');
+    }
+
+    ctx.status = 200;
+    ctx.body = {
+      success: true,
+      id: res.notification?.documentId || res.notification?.id || null,
+    };
+    return ctx.body;
   },
 };

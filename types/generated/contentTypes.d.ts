@@ -1395,6 +1395,10 @@ export interface ApiNotificationNotification
         'support_reply',
         'system_alert',
         'order_status',
+        'shipped',
+        'delivered',
+        'canceled',
+        'refunded',
         'new_message ',
       ]
     > &
