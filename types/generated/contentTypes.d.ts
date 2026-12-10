@@ -1601,11 +1601,7 @@ export interface ApiProductProduct extends Struct.CollectionTypeSchema {
       Schema.Attribute.Private;
     price: Schema.Attribute.Decimal;
     publishedAt: Schema.Attribute.DateTime;
-    purchasePrice: Schema.Attribute.Decimal &
-      Schema.Attribute.Required &
-      Schema.Attribute.Private;
-    purchasePriceCurrency: Schema.Attribute.Enumeration<['IRR']> &
-      Schema.Attribute.Private;
+    purchasePrice: Schema.Attribute.Decimal;
     shippingOrigin: Schema.Attribute.Relation<
       'manyToOne',
       'api::shipping-origin.shipping-origin'
