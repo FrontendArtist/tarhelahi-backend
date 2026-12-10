@@ -9,6 +9,51 @@ const { toCode } = require('../../../services/financialEnums');
 
 const NOTIFICATION_UID = 'api::notification.notification';
 
+const ALLOWED_NOTIFICATION_TYPES = new Set([
+  'confirmed',
+  'payment_failed',
+  'pending_verification',
+  'rejected',
+  'mentor_reply',
+  'support_reply',
+  'system_alert',
+  'order_status',
+  'shipped',
+  'delivered',
+  'canceled',
+  'refunded',
+]);
+
+async function resolveUserIdByExternalId(strapi, externalUserId) {
+  const cleanId = typeof externalUserId === 'string' ? externalUserId.trim() : String(externalUserId || '').trim();
+  if (!cleanId) return null;
+
+  const userQuery = strapi.db.query('plugin::users-permissions.user');
+  const byDoc = await userQuery.findOne({
+    where: { documentId: cleanId },
+    select: ['id'],
+  });
+  if (byDoc?.id) return byDoc.id;
+
+  if (/^\d+$/.test(cleanId)) {
+    const byId = await userQuery.findOne({
+      where: { id: Number(cleanId) },
+      select: ['id'],
+    });
+    if (byId?.id) return byId.id;
+  }
+
+  return null;
+}
+
+function isSafeRelativeLink(link) {
+  if (link == null || link === '') return true;
+  if (typeof link !== 'string') return false;
+  const trimmed = link.trim();
+  if (!trimmed) return true;
+  return trimmed.startsWith('/') && !trimmed.startsWith('//');
+}
+
 const SILENT_CANCELLATION_REASONS = [
   'لغو خودکار به دلیل ثبت فرآیند خرید جدید',
   'جایگزین‌شده با سفارش جدید',
@@ -396,6 +441,147 @@ module.exports = createCoreService(NOTIFICATION_UID, ({ strapi }) => ({
       });
     } catch (error) {
       console.error('[Notification Service syncMessageNotification Error]:', error?.message || error);
+      return null;
+    }
+  },
+
+  /**
+   * ثبت یا به‌روزرسانی اعلان از سرویس‌های بیرونی (مانند ByeMoney) با اعتبارسنجی ورودی و لینک
+   */
+  async upsertExternalNotification({
+    externalUserId,
+    type,
+    title,
+    message,
+    hint = null,
+    link = '',
+    rawId = '',
+    eventKey = '',
+  } = {}) {
+    if (typeof externalUserId !== 'string' && typeof externalUserId !== 'number') {
+      return { status: 'invalid', message: 'شناسهٔ کاربر الزامی است.' };
+    }
+    const cleanExternalUserId = String(externalUserId).trim();
+    if (!cleanExternalUserId) {
+      return { status: 'invalid', message: 'شناسهٔ کاربر الزامی است.' };
+    }
+    if (!ALLOWED_NOTIFICATION_TYPES.has(type)) {
+      return { status: 'invalid', message: 'نوع اعلان معتبر نیست.' };
+    }
+    if (typeof title !== 'string' || !title.trim()) {
+      return { status: 'invalid', message: 'عنوان اعلان الزامی است.' };
+    }
+    if (typeof message !== 'string' || !message.trim()) {
+      return { status: 'invalid', message: 'متن اعلان الزامی است.' };
+    }
+    if (typeof eventKey !== 'string' || !eventKey.trim()) {
+      return { status: 'invalid', message: 'کلید یکتای رویداد (eventKey) الزامی است.' };
+    }
+    if (!isSafeRelativeLink(link)) {
+      return { status: 'invalid', message: 'لینک اعلان باید مسیر نسبی معتبر باشد.' };
+    }
+
+    const userId = await resolveUserIdByExternalId(strapi, cleanExternalUserId);
+    if (!userId) {
+      return { status: 'user_not_found' };
+    }
+
+    const notification = await this.upsertNotificationForUser({
+      userId,
+      type,
+      title: title.trim(),
+      message: message.trim(),
+      hint: hint ? String(hint).trim() : null,
+      link: link ? String(link).trim() : '',
+      rawId: rawId ? String(rawId).trim() : '',
+      eventKey: eventKey.trim(),
+    });
+
+    return { status: 'ok', notification };
+  },
+
+  /**
+   * ثبت اعلان تایید خرید سبد ByeMoney (فقط پس از commit تراکنش فراخوانی شود)
+   */
+  async notifyByeMoneyCartCommitted({ cartId, buyerExternalUserId, items = [] } = {}) {
+    try {
+      if (!cartId || !buyerExternalUserId) return null;
+      const rawId = `cart:${String(cartId).trim().toLowerCase()}`;
+      const eventKey = `${rawId}_confirmed`;
+      const list = Array.isArray(items) ? items : [];
+      const physicalItems = list.filter((item) => item?.type === 'product');
+      const digitalItems = list.filter((item) => item?.type !== 'product');
+      const firstTitle = list[0]?.title || list[0]?.name || null;
+
+      let title = '';
+      let message = '';
+      let link = '';
+
+      if (physicalItems.length === 0) {
+        title = 'خرید شما با موفقیت ثبت شد 🎉';
+        link = '/profile/purchases';
+        if (firstTitle && list.length > 1) {
+          message = `دسترسی به «${firstTitle}» و ${list.length - 1} مورد دیگر فعال شد.`;
+        } else if (firstTitle) {
+          message = `دسترسی شما به «${firstTitle}» فعال شد.`;
+        } else {
+          message = 'خرید شما تایید شد و دسترسی دوره‌هایتان فعال گردید.';
+        }
+      } else if (digitalItems.length === 0) {
+        title = 'سفارش شما با موفقیت ثبت شد 🎉';
+        link = `/profile/orders/${rawId}`;
+        if (firstTitle && list.length > 1) {
+          message = `سفارش «${firstTitle}» و ${list.length - 1} مورد دیگر تایید شد و در حال آماده‌سازی برای ارسال است.`;
+        } else if (firstTitle) {
+          message = `سفارش «${firstTitle}» تایید شد و در حال آماده‌سازی برای ارسال است.`;
+        } else {
+          message = 'سفارش شما تایید شد و در حال آماده‌سازی برای ارسال است.';
+        }
+      } else {
+        title = 'سفارش شما با موفقیت ثبت شد 🎉';
+        link = `/profile/orders/${rawId}`;
+        message = 'دسترسی دوره‌های سفارش شما فعال شد و اقلام فیزیکی در حال آماده‌سازی برای ارسال هستند.';
+      }
+
+      return await this.upsertExternalNotification({
+        externalUserId: buyerExternalUserId,
+        type: 'confirmed',
+        title,
+        message,
+        link,
+        rawId,
+        eventKey,
+      });
+    } catch (error) {
+      console.error('[Notification Service notifyByeMoneyCartCommitted Error]:', error?.message || error);
+      return null;
+    }
+  },
+
+  /**
+   * ثبت اعلان تایید خرید تکی دوره از وب‌هوک ByeMoney
+   */
+  async notifyByeMoneySinglePurchase({ purchaseId, buyerExternalUserId, title = null } = {}) {
+    try {
+      if (!purchaseId || !buyerExternalUserId) return null;
+      const rawId = `purchase:${String(purchaseId).trim().toLowerCase()}`;
+      const eventKey = `${rawId}_confirmed`;
+      const notifTitle = 'خرید شما با موفقیت ثبت شد 🎉';
+      const message = title
+        ? `دسترسی شما به «${title}» فعال شد.`
+        : 'خرید شما تایید شد و دسترسی به دوره فعال گردید.';
+
+      return await this.upsertExternalNotification({
+        externalUserId: buyerExternalUserId,
+        type: 'confirmed',
+        title: notifTitle,
+        message,
+        link: '/profile/purchases',
+        rawId,
+        eventKey,
+      });
+    } catch (error) {
+      console.error('[Notification Service notifyByeMoneySinglePurchase Error]:', error?.message || error);
       return null;
     }
   },

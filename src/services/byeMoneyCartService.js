@@ -215,7 +215,8 @@ async function prepare(strapi, input) {
 }
 async function transition(strapi, input, action) {
   identity(input);
-  return strapi.db.transaction(async ({ trx }) => {
+  let committedNotification = null;
+  const response = await strapi.db.transaction(async ({ trx }) => {
     await lockCart(trx, input.cartId);
     const repository = strapi.db.query(UID);
     const cart = await repository.findOne({ where: { cartId: input.cartId } });
@@ -223,7 +224,16 @@ async function transition(strapi, input, action) {
       fail('سبد یافت نشد.', 404);
     }
     if (cart?.snapshot?.contractVersion === 'physical-v1') {
-      return require('./physicalCartService').transition(strapi, trx, cart, input, action);
+      const wasCommitted = cart.state === 'committed';
+      const physicalResult = await require('./physicalCartService').transition(strapi, trx, cart, input, action);
+      if (action === 'commit' && !wasCommitted) {
+        committedNotification = {
+          cartId: input.cartId,
+          buyerExternalUserId: input.buyerExternalUserId,
+          items: cart.snapshot?.items || [],
+        };
+      }
+      return physicalResult;
     }
     if (action === 'release') {
       if (cart?.state === 'committed') {
@@ -317,7 +327,22 @@ async function transition(strapi, input, action) {
       where: { id: cart.id },
       data: { state: 'committed', purchaseIds: input.purchaseIds },
     });
+    committedNotification = {
+      cartId: input.cartId,
+      buyerExternalUserId: input.buyerExternalUserId,
+      items: cart.snapshot?.items || [],
+    };
     return { success: true };
   });
+
+  if (committedNotification && typeof strapi.service === 'function') {
+    try {
+      await strapi.service('api::notification.notification')?.notifyByeMoneyCartCommitted(committedNotification);
+    } catch (err) {
+      strapi.log?.error?.(`[ByeMoney Cart Notification] Failed: ${err?.message || err}`);
+    }
+  }
+
+  return response;
 }
 module.exports = { preview, prepare, transition, assertAvailable };
