@@ -33,7 +33,7 @@ describe('product shipping origin lifecycle', () => {
 
   it('defaults a new product to tabriz when shippingOrigin is omitted', async () => {
     global.strapi = createStrapi({ id: 41 });
-    const data = { title: 'کالا' };
+    const data = { title: 'کالا', purchasePrice: 0 };
 
     await lifecycles.beforeCreate({ params: { data } });
 
@@ -42,7 +42,7 @@ describe('product shipping origin lifecycle', () => {
 
   it('keeps an explicit origin chosen on create', async () => {
     global.strapi = createStrapi(null);
-    const data = { title: 'کالا', shippingOrigin: { connect: [{ id: 9 }] } };
+    const data = { title: 'کالا', purchasePrice: 0, shippingOrigin: { connect: [{ id: 9 }] } };
 
     await lifecycles.beforeCreate({ params: { data } });
 
@@ -61,7 +61,7 @@ describe('product shipping origin lifecycle', () => {
 
   it('defaults when the admin create form sends an empty relation diff', async () => {
     global.strapi = createStrapi({ id: 41 });
-    const data = { title: 'کالا', shippingOrigin: { connect: [], disconnect: [] } };
+    const data = { title: 'کالا', purchasePrice: 0, shippingOrigin: { connect: [], disconnect: [] } };
 
     await lifecycles.beforeCreate({ params: { data } });
 

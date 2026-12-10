@@ -61,7 +61,8 @@
     },
     "purchasePrice": {
       "type": "decimal",
-      "private": true
+      "private": true,
+      "required": true
     },
     "purchasePriceCurrency": {
       "type": "enumeration",

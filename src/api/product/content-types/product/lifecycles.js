@@ -3,6 +3,7 @@
 const { errors } = require('@strapi/utils');
 const shippingOrigins = require('../../../../services/shippingOrigins');
 
+const PRODUCT_UID = 'api::product.product';
 const EMPTY_ORIGIN_MESSAGE = 'مبدأ ارسال کالا نمی‌تواند خالی باشد.';
 const MISSING_DEFAULT_MESSAGE = 'مبدأ پیش‌فرض تبریز پیدا نشد.';
 
@@ -47,6 +48,32 @@ async function defaultOriginId() {
   return row?.id ?? null;
 }
 
+function requirePurchasePrice(data) {
+  if (!data || !Object.prototype.hasOwnProperty.call(data, 'purchasePrice')
+    || data.purchasePrice == null || data.purchasePrice === '') {
+    throw new errors.ValidationError('قیمت خرید کالا الزامی است.');
+  }
+  const num = Number(data.purchasePrice);
+  if (!Number.isFinite(num) || num < 0) {
+    throw new errors.ValidationError('هزینه تأمین نمی‌تواند منفی باشد.');
+  }
+}
+
+function isPublishing(data) {
+  return Object.prototype.hasOwnProperty.call(data, 'publishedAt')
+    && data.publishedAt != null
+    && data.publishedAt !== '';
+}
+
+async function storedPurchasePrice(where) {
+  if (!where || typeof where !== 'object' || Object.keys(where).length === 0) return null;
+  const row = await strapi.db.query(PRODUCT_UID).findOne({
+    where,
+    select: ['purchasePrice'],
+  });
+  return row?.purchasePrice ?? null;
+}
+
 function normalizeSupplyCostCurrency(data) {
   if (!data || typeof data !== 'object') return;
   const hasCost = Object.prototype.hasOwnProperty.call(data, 'purchasePrice');
@@ -75,6 +102,7 @@ module.exports = {
     if (!data || typeof data !== 'object') {
       throw new errors.ValidationError(EMPTY_ORIGIN_MESSAGE);
     }
+    requirePurchasePrice(data);
     normalizeSupplyCostCurrency(data);
     if (hasRelationTarget(data.shippingOrigin)) return;
 
@@ -87,6 +115,11 @@ module.exports = {
   async beforeUpdate(event) {
     const data = event?.params?.data;
     if (!data || typeof data !== 'object') return;
+    if (Object.prototype.hasOwnProperty.call(data, 'purchasePrice')) {
+      requirePurchasePrice(data);
+    } else if (isPublishing(data)) {
+      requirePurchasePrice({ purchasePrice: await storedPurchasePrice(event?.params?.where) });
+    }
     normalizeSupplyCostCurrency(data);
     if (!Object.prototype.hasOwnProperty.call(data, 'shippingOrigin')) return;
     if (isUntouchedRelationDiff(data.shippingOrigin)) return;

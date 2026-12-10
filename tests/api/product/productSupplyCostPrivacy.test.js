@@ -13,6 +13,7 @@ describe('Product supply cost privacy and prepare snapshot (Phase 1)', () => {
     );
     const schema = JSON.parse(fs.readFileSync(schemaPath, 'utf8'));
     expect(schema.attributes.purchasePrice.private).toBe(true);
+    expect(schema.attributes.purchasePrice.required).toBe(true);
     expect(schema.attributes.purchasePriceCurrency.private).toBe(true);
     expect(schema.attributes.purchasePriceCurrency.enum).toEqual(['IRR']);
   });
@@ -27,12 +28,46 @@ describe('Product supply cost privacy and prepare snapshot (Phase 1)', () => {
     expect(zeroData.purchasePriceCurrency).toBe('IRR');
 
     await expect(
+      lifecycles.beforeCreate({ params: { data: { shippingOrigin: { id: 1 } } } }),
+    ).rejects.toThrow('قیمت خرید کالا الزامی است.');
+
+    await expect(
+      lifecycles.beforeUpdate({ params: { data: { purchasePrice: null } } }),
+    ).rejects.toThrow('قیمت خرید کالا الزامی است.');
+
+    await expect(
       lifecycles.beforeUpdate({ params: { data: { purchasePrice: -1 } } }),
     ).rejects.toThrow();
 
     await expect(
       lifecycles.beforeUpdate({ params: { data: { purchasePriceCurrency: 'USD' } } }),
     ).rejects.toThrow();
+
+    const previous = global.strapi;
+    global.strapi = {
+      db: {
+        query() {
+          return { findOne: async () => ({ purchasePrice: null }) };
+        },
+      },
+    };
+    await expect(
+      lifecycles.beforeUpdate({
+        params: { where: { id: 7 }, data: { publishedAt: '2026-12-10T00:00:00.000Z' } },
+      }),
+    ).rejects.toThrow('قیمت خرید کالا الزامی است.');
+
+    global.strapi = {
+      db: {
+        query() {
+          return { findOne: async () => ({ purchasePrice: 120000 }) };
+        },
+      },
+    };
+    const publish = { publishedAt: '2026-12-10T00:00:00.000Z' };
+    await lifecycles.beforeUpdate({ params: { where: { id: 7 }, data: publish } });
+    expect(publish.purchasePriceCurrency).toBeUndefined();
+    global.strapi = previous;
   });
 
   it('includes unitSupplyCostAmount/Currency in physicalCartQuote (distinguishing null vs 0) and preserves discounts', async () => {
