@@ -223,8 +223,97 @@ async function sendCourseTelegramLinkSms(receptor, { courseTitle, courseSlug, te
   return await sendDirectSms(receptor, message);
 }
 
+// ─────────────────────────────────────────────────────────────────────────────
+// sendNoorWalletCreditedSms (ارسال پیامک شارژ کیف نور از طریق هدیه یا بازگشت نور)
+// ─────────────────────────────────────────────────────────────────────────────
+/**
+ * ارسال پیامک اطلاع‌رسانی شارژ کیف نور کاربر (نور هدیه یا بازگشت نور).
+ *
+ * در صورت تعریف قالب Verify متناظر در env:
+ * - برای نور هدیه: SMSIR_GIFT_NOOR_TEMPLATE_ID (متغیر پیش‌فرض: AMOUNT)
+ * - برای بازگشت نور: SMSIR_REFUND_NOOR_TEMPLATE_ID (متغیر پیش‌فرض: AMOUNT)
+ * از خط خدماتی Verify ارسال می‌شود و در غیر این صورت یا در صورت خطا، به ارسال مستقیم متنی fallback می‌کند.
+ *
+ * @param {string} receptor - شماره موبایل گیرنده
+ * @param {object} options
+ * @param {'gift'|'refund'} options.kind - نوع شارژ کیف نور
+ * @param {number|string|null} [options.amountNoor] - مقدار نور شارژشده
+ * @returns {Promise<{success: boolean, mocked?: boolean, viaTemplate?: boolean, result?: any}>}
+ */
+async function sendNoorWalletCreditedSms(receptor, { kind, amountNoor = null } = {}) {
+  if (!receptor) {
+    throw new Error('شماره گیرنده جهت ارسال پیامک شارژ کیف نور الزامی است.');
+  }
+  if (kind !== 'gift' && kind !== 'refund') {
+    throw new Error('نوع رویداد پیامک کیف نور معتبر نیست.');
+  }
+
+  if (phoneUtils.isTestPhoneNumber(receptor)) {
+    const realReceptor = phoneUtils.extractTestPhone(receptor);
+    const logFn = (typeof strapi !== 'undefined' && strapi.log)
+      ? strapi.log.warn.bind(strapi.log)
+      : console.warn;
+    logFn(`[SMS Service - TEST BYPASS] No Noor SMS sent for test number: ${receptor} (Target: ${realReceptor}, kind: ${kind})`);
+    return { success: true, mocked: true, testMode: true };
+  }
+
+  const numericAmount = Number(amountNoor);
+  const hasValidAmount = Number.isFinite(numericAmount) && numericAmount > 0;
+  const formattedAmount = hasValidAmount
+    ? (Number.isInteger(numericAmount) ? String(numericAmount) : String(Number(numericAmount.toFixed(2))))
+    : '';
+
+  const isGift = kind === 'gift';
+  const templateEnv = isGift
+    ? process.env.SMSIR_GIFT_NOOR_TEMPLATE_ID
+    : process.env.SMSIR_REFUND_NOOR_TEMPLATE_ID;
+  const templateId = templateEnv ? Number(templateEnv) : null;
+  const paramName = (isGift
+    ? process.env.SMSIR_GIFT_NOOR_PARAM_NAME
+    : process.env.SMSIR_REFUND_NOOR_PARAM_NAME) || 'AMOUNT';
+
+  const client = getSmsirClient();
+  if (templateId && client && formattedAmount) {
+    try {
+      const parameters = [
+        {
+          name: paramName,
+          value: formattedAmount,
+        },
+      ];
+      const response = await client.SendVerifyCode(receptor, templateId, parameters);
+      if (response && response.data && (response.data.status === 1 || response.status === 200)) {
+        return { success: true, result: response.data, viaTemplate: true };
+      }
+    } catch (err) {
+      const errDetails = err.response ? JSON.stringify(err.response.data) : err.message;
+      const logFn = (typeof strapi !== 'undefined' && strapi.log)
+        ? strapi.log.warn.bind(strapi.log)
+        : console.warn;
+      logFn(`[SMS Service] SendVerifyCode for Noor (${kind}) failed: ${errDetails}. Falling back to direct SMS.`);
+    }
+  }
+
+  const amountLabel = hasValidAmount ? numericAmount.toLocaleString('fa-IR') : '';
+  const message = isGift
+    ? (amountLabel
+      ? `کاربر گرامی، مقدار ${amountLabel} نور هدیه از طرف طرح الهی به شما تعلق گرفت .`
+      : 'کاربر گرامی، کیف نور شما در طرح الهی با نور هدیه شارژ شد.')
+    : (amountLabel
+      ? `کاربر گرامی، مقدار ${amountLabel} نور به کیف نور شما در طرح الهی بازگشت داده شد.`
+      : 'کاربر گرامی، مبلغ سفارش لغو یا برگشتی به کیف نور شما در طرح الهی بازگشت داده شد.');
+
+  const logFn = (typeof strapi !== 'undefined' && strapi.log)
+    ? strapi.log.info.bind(strapi.log)
+    : console.log;
+  logFn(`[SMS Service] Sending Noor (${kind}) SMS to ${receptor}...`);
+
+  return await sendDirectSms(receptor, message);
+}
+
 module.exports = {
   sendOtp,
   sendDirectSms,
   sendCourseTelegramLinkSms,
+  sendNoorWalletCreditedSms,
 };

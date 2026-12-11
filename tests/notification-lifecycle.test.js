@@ -372,3 +372,74 @@ test('notifyByeMoneyCartCommitted برای سبد دیجیتال، فیزیکی 
   assert.match(notifications[2].notifMessage, /دسترسی دوره‌های سفارش شما فعال شد/);
 });
 
+test('upsertExternalNotification برای شارژ کیف نور (هدیه و بازگشت) فقط یک‌بار پیامک می‌فرستد و خطای پیامک اعلان را خراب نمی‌کند', async () => {
+  const smsService = require('../src/services/smsService');
+  const origSendNoor = smsService.sendNoorWalletCreditedSms;
+  const calls = [];
+  let shouldThrow = false;
+  smsService.sendNoorWalletCreditedSms = async (receptor, opts) => {
+    calls.push({ receptor, opts });
+    if (shouldThrow) throw new Error('SMS gateway down');
+    return { success: true, mocked: true };
+  };
+
+  try {
+    const { service } = createMockStrapi({
+      users: [{ id: 45, documentId: 'user-doc-45', phoneNumber: '09123456789' }],
+    });
+
+    // ۱. ارسال پیامک برای نور هدیه
+    const r1 = await service.upsertExternalNotification({
+      externalUserId: 'user-doc-45',
+      type: 'confirmed',
+      title: 'کیف نور شما شارژ شد',
+      message: 'مقدار 100 نور هدیه به کیف نور شما اضافه شد.',
+      link: '/profile/wallet',
+      rawId: 'gift:batch-1',
+      eventKey: 'gift:batch-1:granted:45',
+      sms: { kind: 'gift', amountNoor: 100 },
+    });
+    assert.equal(r1.status, 'ok');
+    assert.equal(calls.length, 1);
+    assert.deepEqual(calls[0], {
+      receptor: '09123456789',
+      opts: { kind: 'gift', amountNoor: 100 },
+    });
+
+    // ۲. تکرار همان eventKey نباید دوباره پیامک بفرستد
+    const r1Dup = await service.upsertExternalNotification({
+      externalUserId: 'user-doc-45',
+      type: 'confirmed',
+      title: 'کیف نور شما شارژ شد',
+      message: 'مقدار 100 نور هدیه به کیف نور شما اضافه شد.',
+      link: '/profile/wallet',
+      rawId: 'gift:batch-1',
+      eventKey: 'gift:batch-1:granted:45',
+      sms: { kind: 'gift', amountNoor: 100 },
+    });
+    assert.equal(r1Dup.status, 'ok');
+    assert.equal(calls.length, 1);
+
+    // ۳. ارسال پیامک برای بازگشت نور حتی اگر ارسال پیامک خطا بدهد
+    shouldThrow = true;
+    const r2 = await service.upsertExternalNotification({
+      externalUserId: 'user-doc-45',
+      type: 'refunded',
+      title: 'بازگشت وجه سفارش',
+      message: 'بازگشت وجه انجام شد.',
+      link: '/profile/orders/cart:1',
+      rawId: 'cart:1',
+      eventKey: 'cart:1:refunded:op-1',
+      sms: { kind: 'refund', amountNoor: 250 },
+    });
+    assert.equal(r2.status, 'ok');
+    assert.equal(calls.length, 2);
+    assert.deepEqual(calls[1], {
+      receptor: '09123456789',
+      opts: { kind: 'refund', amountNoor: 250 },
+    });
+  } finally {
+    smsService.sendNoorWalletCreditedSms = origSendNoor;
+  }
+});
+
