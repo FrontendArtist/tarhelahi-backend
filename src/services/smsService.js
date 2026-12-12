@@ -257,6 +257,15 @@ async function sendNoorWalletCreditedSms(receptor, { kind, amountNoor = null } =
     return { success: true, mocked: true, testMode: true };
   }
 
+  const normalizedReceptor = phoneUtils.standardizePhoneNumber(receptor);
+  if (!normalizedReceptor || !phoneUtils.isIranianPhoneNumber(normalizedReceptor)) {
+    const logFn = (typeof strapi !== 'undefined' && strapi.log)
+      ? strapi.log.warn.bind(strapi.log)
+      : console.warn;
+    logFn(`[SMS Service] Skipping Noor (${kind}) SMS for non-Iranian or invalid phone: ${receptor}`);
+    return { success: false, skipped: true, reason: 'non_iranian_or_invalid_phone' };
+  }
+
   const numericAmount = Number(amountNoor);
   const hasValidAmount = Number.isFinite(numericAmount) && numericAmount > 0;
   const formattedAmount = hasValidAmount
@@ -264,13 +273,15 @@ async function sendNoorWalletCreditedSms(receptor, { kind, amountNoor = null } =
     : '';
 
   const isGift = kind === 'gift';
-  const templateEnv = isGift
+  const rawTemplateId = isGift
     ? process.env.SMSIR_GIFT_NOOR_TEMPLATE_ID
     : process.env.SMSIR_REFUND_NOOR_TEMPLATE_ID;
-  const templateId = templateEnv ? Number(templateEnv) : null;
-  const paramName = (isGift
+  const parsedTemplateId = Number(rawTemplateId);
+  const templateId = Number.isInteger(parsedTemplateId) && parsedTemplateId > 0 ? parsedTemplateId : null;
+  const rawParamName = isGift
     ? process.env.SMSIR_GIFT_NOOR_PARAM_NAME
-    : process.env.SMSIR_REFUND_NOOR_PARAM_NAME) || 'AMOUNT';
+    : process.env.SMSIR_REFUND_NOOR_PARAM_NAME;
+  const paramName = (typeof rawParamName === 'string' && rawParamName.trim()) ? rawParamName.trim() : 'AMOUNT';
 
   const client = getSmsirClient();
   if (templateId && client && formattedAmount) {
@@ -281,10 +292,16 @@ async function sendNoorWalletCreditedSms(receptor, { kind, amountNoor = null } =
           value: formattedAmount,
         },
       ];
-      const response = await client.SendVerifyCode(receptor, templateId, parameters);
-      if (response && response.data && (response.data.status === 1 || response.status === 200)) {
+      const response = await client.SendVerifyCode(normalizedReceptor, templateId, parameters);
+      if (response?.data?.status === 1) {
         return { success: true, result: response.data, viaTemplate: true };
       }
+      const logFn = (typeof strapi !== 'undefined' && strapi.log)
+        ? strapi.log.warn.bind(strapi.log)
+        : console.warn;
+      logFn(
+        `[SMS Service] SendVerifyCode for Noor (${kind}) returned non-success status ${response?.data?.status}: ${response?.data?.message || 'Unknown'}. Falling back to direct SMS.`
+      );
     } catch (err) {
       const errDetails = err.response ? JSON.stringify(err.response.data) : err.message;
       const logFn = (typeof strapi !== 'undefined' && strapi.log)
@@ -297,7 +314,7 @@ async function sendNoorWalletCreditedSms(receptor, { kind, amountNoor = null } =
   const amountLabel = hasValidAmount ? numericAmount.toLocaleString('fa-IR') : '';
   const message = isGift
     ? (amountLabel
-      ? `کاربر گرامی، مقدار ${amountLabel} نور هدیه از طرف طرح الهی به شما تعلق گرفت .`
+      ? `کاربر گرامی، مقدار ${amountLabel} نور هدیه از طرف طرح الهی به شما تعلق گرفت.`
       : 'کاربر گرامی، کیف نور شما در طرح الهی با نور هدیه شارژ شد.')
     : (amountLabel
       ? `کاربر گرامی، مقدار ${amountLabel} نور به کیف نور شما در طرح الهی بازگشت داده شد.`
@@ -306,9 +323,9 @@ async function sendNoorWalletCreditedSms(receptor, { kind, amountNoor = null } =
   const logFn = (typeof strapi !== 'undefined' && strapi.log)
     ? strapi.log.info.bind(strapi.log)
     : console.log;
-  logFn(`[SMS Service] Sending Noor (${kind}) SMS to ${receptor}...`);
+  logFn(`[SMS Service] Sending Noor (${kind}) SMS to ${normalizedReceptor}...`);
 
-  return await sendDirectSms(receptor, message);
+  return await sendDirectSms(normalizedReceptor, message);
 }
 
 module.exports = {

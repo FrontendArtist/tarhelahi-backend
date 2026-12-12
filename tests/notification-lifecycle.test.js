@@ -399,6 +399,7 @@ test('upsertExternalNotification برای شارژ کیف نور (هدیه و ب
       eventKey: 'gift:batch-1:granted:45',
       sms: { kind: 'gift', amountNoor: 100 },
     });
+    await new Promise((resolve) => setImmediate(resolve));
     assert.equal(r1.status, 'ok');
     assert.equal(calls.length, 1);
     assert.deepEqual(calls[0], {
@@ -417,6 +418,7 @@ test('upsertExternalNotification برای شارژ کیف نور (هدیه و ب
       eventKey: 'gift:batch-1:granted:45',
       sms: { kind: 'gift', amountNoor: 100 },
     });
+    await new Promise((resolve) => setImmediate(resolve));
     assert.equal(r1Dup.status, 'ok');
     assert.equal(calls.length, 1);
 
@@ -432,6 +434,7 @@ test('upsertExternalNotification برای شارژ کیف نور (هدیه و ب
       eventKey: 'cart:1:refunded:op-1',
       sms: { kind: 'refund', amountNoor: 250 },
     });
+    await new Promise((resolve) => setImmediate(resolve));
     assert.equal(r2.status, 'ok');
     assert.equal(calls.length, 2);
     assert.deepEqual(calls[1], {

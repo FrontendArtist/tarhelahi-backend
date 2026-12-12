@@ -506,15 +506,22 @@ module.exports = createCoreService(NOTIFICATION_UID, ({ strapi }) => ({
     });
 
     const smsKind = sms && typeof sms === 'object' ? sms.kind : null;
-    if (created && (smsKind === 'gift' || smsKind === 'refund') && user.phoneNumber) {
-      try {
-        await smsService.sendNoorWalletCreditedSms(user.phoneNumber, {
-          kind: smsKind,
-          amountNoor: sms.amountNoor ?? null,
-        });
-      } catch (smsErr) {
-        const logWarn = strapi.log?.warn?.bind(strapi.log) || console.warn;
-        logWarn(`[Notification Service] Noor SMS failed for event ${eventKey.trim()}: ${smsErr?.message || smsErr}`);
+    if (created && (smsKind === 'gift' || smsKind === 'refund')) {
+      const logWarn = strapi.log?.warn?.bind(strapi.log) || console.warn;
+      if (!user.phoneNumber) {
+        logWarn(`[Notification Service] Noor SMS skipped for event ${eventKey.trim()}: user ${cleanExternalUserId} has no phoneNumber.`);
+      } else {
+        // ارسال غیرمسدودکننده پس از ثبت اعلان تا پاسخ HTTP به ByeMoney معطل SMS.ir نشود
+        void Promise.resolve()
+          .then(() =>
+            smsService.sendNoorWalletCreditedSms(user.phoneNumber, {
+              kind: smsKind,
+              amountNoor: sms.amountNoor ?? null,
+            })
+          )
+          .catch((smsErr) => {
+            logWarn(`[Notification Service] Noor SMS failed for event ${eventKey.trim()}: ${smsErr?.message || smsErr}`);
+          });
       }
     }
 
