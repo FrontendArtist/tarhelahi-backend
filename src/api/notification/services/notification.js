@@ -6,8 +6,10 @@
 
 const { createCoreService } = require('@strapi/strapi').factories;
 const { toCode } = require('../../../services/financialEnums');
+const smsService = require('../../../services/smsService');
 
 const NOTIFICATION_UID = 'api::notification.notification';
+const inFlightNoorSmsKeys = new Set();
 
 const ALLOWED_NOTIFICATION_TYPES = new Set([
   'confirmed',
@@ -24,23 +26,23 @@ const ALLOWED_NOTIFICATION_TYPES = new Set([
   'refunded',
 ]);
 
-async function resolveUserIdByExternalId(strapi, externalUserId) {
+async function resolveUserByExternalId(strapi, externalUserId) {
   const cleanId = typeof externalUserId === 'string' ? externalUserId.trim() : String(externalUserId || '').trim();
   if (!cleanId) return null;
 
   const userQuery = strapi.db.query('plugin::users-permissions.user');
   const byDoc = await userQuery.findOne({
     where: { documentId: cleanId },
-    select: ['id'],
+    select: ['id', 'phoneNumber'],
   });
-  if (byDoc?.id) return byDoc.id;
+  if (byDoc?.id) return { id: byDoc.id, phoneNumber: byDoc.phoneNumber || null };
 
   if (/^\d+$/.test(cleanId)) {
     const byId = await userQuery.findOne({
       where: { id: Number(cleanId) },
-      select: ['id'],
+      select: ['id', 'phoneNumber'],
     });
-    if (byId?.id) return byId.id;
+    if (byId?.id) return { id: byId.id, phoneNumber: byId.phoneNumber || null };
   }
 
   return null;
@@ -99,11 +101,9 @@ async function findRecordWithUser(strapi, uid, identifier, extraPopulate = []) {
   return record;
 }
 
-module.exports = createCoreService(NOTIFICATION_UID, ({ strapi }) => ({
-  /**
-   * ثبت اعلان جدید برای کاربر (با جلوگیری از تکرار eventKey و خوانده کردن اعلان‌های قدیمی‌تر همان موجودیت)
-   */
-  async upsertNotificationForUser({
+async function upsertNotificationCore(
+  strapi,
+  {
     userId,
     type,
     title,
@@ -112,75 +112,86 @@ module.exports = createCoreService(NOTIFICATION_UID, ({ strapi }) => ({
     link = '',
     rawId = '',
     eventKey = '',
-  }) {
-    if (!userId || !message) return null;
+  }
+) {
+  if (!userId || !message) return { notification: null, created: false };
 
-    const numericUserId = Number(userId);
-    if (!Number.isSafeInteger(numericUserId) || numericUserId <= 0) return null;
+  const numericUserId = Number(userId);
+  if (!Number.isSafeInteger(numericUserId) || numericUserId <= 0) {
+    return { notification: null, created: false };
+  }
 
-    // ۱. اگر دقیقاً همین رویداد (eventKey) با همین پیام به عنوان آخرین اعلان برای این rawId ثبت شده، دوباره نساز
-    if (eventKey) {
-      const existingSameEvent = await strapi.db.query(NOTIFICATION_UID).findMany({
-        where: {
-          users_permissions_user: { id: numericUserId },
-          eventKey: String(eventKey),
-        },
-        orderBy: { id: 'desc' },
-        limit: 1,
-      });
+  let hasExistingEvent = false;
 
-      if (existingSameEvent && existingSameEvent.length > 0) {
-        const latest = existingSameEvent[0];
-        if (latest.notifMessage === message) {
-          return latest;
-        }
-      }
-    }
-
-    // ۲. اعلان‌های خوانده‌نشدهٔ قبلی مربوط به همین سفارش یا پیام (rawId) را خوانده‌شده علامت بزن
-    // تا کاربر همزمان دو وضعیت متناقض (مثلاً «در حال بررسی» و «تایید شد») نبیند
-    if (rawId) {
-      const prevUnread = await strapi.db.query(NOTIFICATION_UID).findMany({
-        where: {
-          users_permissions_user: { id: numericUserId },
-          rawId: String(rawId),
-          isRead: false,
-        },
-        select: ['id'],
-      });
-
-      if (prevUnread && prevUnread.length > 0) {
-        await strapi.db.query(NOTIFICATION_UID).updateMany({
-          where: {
-            id: { $in: prevUnread.map((n) => n.id) },
-          },
-          data: { isRead: true },
-        });
-      }
-    }
-
-    // ۳. ایجاد رکورد اعلان جدید
-    const data = {
-      title: title || 'اعلان جدید',
-      notifMessage: message,
-      hint: hint || null,
-      type: type || 'system_alert',
-      link: link || '',
-      isRead: false,
-      rawId: rawId ? String(rawId) : null,
-      eventKey: eventKey ? String(eventKey) : null,
-      users_permissions_user: numericUserId,
-    };
-
-    if (typeof strapi.documents === 'function') {
-      return await strapi.documents(NOTIFICATION_UID).create({
-        data,
-      });
-    }
-
-    return await strapi.db.query(NOTIFICATION_UID).create({
-      data,
+  // ۱. اگر دقیقاً همین رویداد (eventKey) با همین پیام به عنوان آخرین اعلان برای این rawId ثبت شده، دوباره نساز
+  if (eventKey) {
+    const existingSameEvent = await strapi.db.query(NOTIFICATION_UID).findMany({
+      where: {
+        users_permissions_user: { id: numericUserId },
+        eventKey: String(eventKey),
+      },
+      orderBy: { id: 'desc' },
+      limit: 1,
     });
+
+    if (existingSameEvent && existingSameEvent.length > 0) {
+      hasExistingEvent = true;
+      const latest = existingSameEvent[0];
+      if (latest.notifMessage === message) {
+        return { notification: latest, created: false, hasExistingEvent: true };
+      }
+    }
+  }
+
+  // ۲. اعلان‌های خوانده‌نشدهٔ قبلی مربوط به همین سفارش یا پیام (rawId) را خوانده‌شده علامت بزن
+  // تا کاربر همزمان دو وضعیت متناقض (مثلاً «در حال بررسی» و «تایید شد») نبیند
+  if (rawId) {
+    const prevUnread = await strapi.db.query(NOTIFICATION_UID).findMany({
+      where: {
+        users_permissions_user: { id: numericUserId },
+        rawId: String(rawId),
+        isRead: false,
+      },
+      select: ['id'],
+    });
+
+    if (prevUnread && prevUnread.length > 0) {
+      await strapi.db.query(NOTIFICATION_UID).updateMany({
+        where: {
+          id: { $in: prevUnread.map((n) => n.id) },
+        },
+        data: { isRead: true },
+      });
+    }
+  }
+
+  // ۳. ایجاد رکورد اعلان جدید
+  const data = {
+    title: title || 'اعلان جدید',
+    notifMessage: message,
+    hint: hint || null,
+    type: type || 'system_alert',
+    link: link || '',
+    isRead: false,
+    rawId: rawId ? String(rawId) : null,
+    eventKey: eventKey ? String(eventKey) : null,
+    users_permissions_user: numericUserId,
+  };
+
+  const notification = typeof strapi.documents === 'function'
+    ? await strapi.documents(NOTIFICATION_UID).create({ data })
+    : await strapi.db.query(NOTIFICATION_UID).create({ data });
+
+  return { notification, created: true, hasExistingEvent };
+}
+
+module.exports = createCoreService(NOTIFICATION_UID, ({ strapi }) => ({
+  /**
+   * ثبت اعلان جدید برای کاربر (با جلوگیری از تکرار eventKey و خوانده کردن اعلان‌های قدیمی‌تر همان موجودیت)
+   */
+  async upsertNotificationForUser(params) {
+    const { notification } = await upsertNotificationCore(strapi, params || {});
+    return notification;
   },
 
   /**
@@ -457,6 +468,7 @@ module.exports = createCoreService(NOTIFICATION_UID, ({ strapi }) => ({
     link = '',
     rawId = '',
     eventKey = '',
+    sms = null,
   } = {}) {
     if (typeof externalUserId !== 'string' && typeof externalUserId !== 'number') {
       return { status: 'invalid', message: 'شناسهٔ کاربر الزامی است.' };
@@ -481,23 +493,64 @@ module.exports = createCoreService(NOTIFICATION_UID, ({ strapi }) => ({
       return { status: 'invalid', message: 'لینک اعلان باید مسیر نسبی معتبر باشد.' };
     }
 
-    const userId = await resolveUserIdByExternalId(strapi, cleanExternalUserId);
-    if (!userId) {
+    const user = await resolveUserByExternalId(strapi, cleanExternalUserId);
+    if (!user?.id) {
       return { status: 'user_not_found' };
     }
 
-    const notification = await this.upsertNotificationForUser({
-      userId,
-      type,
-      title: title.trim(),
-      message: message.trim(),
-      hint: hint ? String(hint).trim() : null,
-      link: link ? String(link).trim() : '',
-      rawId: rawId ? String(rawId).trim() : '',
-      eventKey: eventKey.trim(),
-    });
+    const cleanEventKey = eventKey.trim();
+    const smsKind = sms && typeof sms === 'object' ? sms.kind : null;
+    const isNoorSms = smsKind === 'gift' || smsKind === 'refund';
+    const smsGuardKey = isNoorSms ? `${user.id}:${cleanEventKey}` : null;
 
-    return { status: 'ok', notification };
+    let ownsSmsGuard = false;
+    let smsDispatched = false;
+    if (smsGuardKey && !inFlightNoorSmsKeys.has(smsGuardKey)) {
+      inFlightNoorSmsKeys.add(smsGuardKey);
+      ownsSmsGuard = true;
+    }
+
+    try {
+      const { notification, created, hasExistingEvent } = await upsertNotificationCore(strapi, {
+        userId: user.id,
+        type,
+        title: title.trim(),
+        message: message.trim(),
+        hint: hint ? String(hint).trim() : null,
+        link: link ? String(link).trim() : '',
+        rawId: rawId ? String(rawId).trim() : '',
+        eventKey: cleanEventKey,
+      });
+
+      if (isNoorSms && ownsSmsGuard && created && !hasExistingEvent) {
+        const logWarn = strapi.log?.warn?.bind(strapi.log) || console.warn;
+        if (!user.phoneNumber) {
+          logWarn(`[Notification Service] Noor SMS skipped for event ${cleanEventKey}: user ${cleanExternalUserId} has no phoneNumber.`);
+        } else {
+          smsDispatched = true;
+          // ارسال غیرمسدودکننده پس از ثبت اعلان تا پاسخ HTTP به ByeMoney معطل SMS.ir نشود
+          void Promise.resolve()
+            .then(() =>
+              smsService.sendNoorWalletCreditedSms(user.phoneNumber, {
+                kind: smsKind,
+                amountNoor: sms.amountNoor ?? null,
+              })
+            )
+            .catch((smsErr) => {
+              logWarn(`[Notification Service] Noor SMS failed for event ${cleanEventKey}: ${smsErr?.message || smsErr}`);
+            })
+            .finally(() => {
+              inFlightNoorSmsKeys.delete(smsGuardKey);
+            });
+        }
+      }
+
+      return { status: 'ok', notification };
+    } finally {
+      if (ownsSmsGuard && !smsDispatched) {
+        inFlightNoorSmsKeys.delete(smsGuardKey);
+      }
+    }
   },
 
   /**
