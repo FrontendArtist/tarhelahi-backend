@@ -13,6 +13,56 @@ const phoneUtils = require('../utils/phoneUtils');
 // ─────────────────────────────────────────────────────────────────────────────
 let cachedApiKey = null;
 let smsirClient = null;
+const NOOR_SMS_CONCURRENCY_LIMIT = 4;
+
+function getLogger(level = 'info') {
+  const consoleMethod = level === 'info' ? 'log' : level;
+  if (typeof strapi !== 'undefined' && strapi.log && typeof strapi.log[level] === 'function') {
+    return strapi.log[level].bind(strapi.log);
+  }
+  return console[consoleMethod].bind(console);
+}
+
+function createConcurrencyLimiter(maxConcurrent) {
+  let activeCount = 0;
+  const queue = [];
+
+  function release() {
+    activeCount -= 1;
+    if (queue.length > 0 && activeCount < maxConcurrent) {
+      const next = queue.shift();
+      next();
+    }
+  }
+
+  return function runWithLimit(task) {
+    return new Promise((resolve, reject) => {
+      const execute = () => {
+        activeCount += 1;
+        Promise.resolve()
+          .then(task)
+          .then(
+            (result) => {
+              release();
+              resolve(result);
+            },
+            (err) => {
+              release();
+              reject(err);
+            }
+          );
+      };
+
+      if (activeCount < maxConcurrent) {
+        execute();
+      } else {
+        queue.push(execute);
+      }
+    });
+  };
+}
+
+const limitNoorSms = createConcurrencyLimiter(NOOR_SMS_CONCURRENCY_LIMIT);
 
 function getSmsConfig() {
   return {
@@ -51,12 +101,37 @@ function mockFallback(label, receptor, extra = {}) {
     throw new Error('SMS mock fallback is disabled in production; SMSIR_API_KEY is required.');
   }
 
-  const logFn = (typeof strapi !== 'undefined' && strapi.log)
-    ? strapi.log.warn.bind(strapi.log)
-    : console.warn;
-
-  logFn(`[SMS Mock] ${label} → receptor: ${receptor} | data: ${JSON.stringify(extra)}`);
+  getLogger('warn')(`[SMS Mock] ${label} → receptor: ${receptor} | data: ${JSON.stringify(extra)}`);
   return { success: true, mocked: true };
+}
+
+async function sendVerifyWithDirectFallback({
+  receptor,
+  templateId,
+  parameters,
+  fallbackMessage,
+  contextLabel,
+  fallbackLogMessage,
+  isVerifySuccess = (response) => response?.data?.status === 1,
+}) {
+  const client = getSmsirClient();
+  if (templateId && client && Array.isArray(parameters) && parameters.length > 0) {
+    try {
+      const response = await client.SendVerifyCode(receptor, templateId, parameters);
+      if (isVerifySuccess(response)) {
+        return { success: true, result: response.data, viaTemplate: true };
+      }
+      getLogger('warn')(
+        `[SMS Service] SendVerifyCode for ${contextLabel} returned non-success status ${response?.data?.status}: ${response?.data?.message || 'Unknown'}. Falling back to direct SMS.`
+      );
+    } catch (err) {
+      const errDetails = err.response ? JSON.stringify(err.response.data) : err.message;
+      getLogger('warn')(`[SMS Service] SendVerifyCode for ${contextLabel} failed: ${errDetails}. Falling back to direct SMS.`);
+    }
+  }
+
+  getLogger('info')(fallbackLogMessage);
+  return await sendDirectSms(receptor, fallbackMessage);
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -74,10 +149,7 @@ async function sendOtp(receptor, token, paramName = 'CODE') {
   // حالت تست و دیباگ: در غیر production یا با ALLOW_TEST_PHONES=true و فقط برای شماره‌های تست مجاز
   if (phoneUtils.isTestPhoneNumber(receptor)) {
     const realReceptor = phoneUtils.extractTestPhone(receptor);
-    const logFn = (typeof strapi !== 'undefined' && strapi.log)
-      ? strapi.log.warn.bind(strapi.log)
-      : console.warn;
-    logFn(`[SMS Service - TEST BYPASS] No SMS sent for test number: ${receptor} (Target: ${realReceptor})`);
+    getLogger('warn')(`[SMS Service - TEST BYPASS] No SMS sent for test number: ${receptor} (Target: ${realReceptor})`);
     return { success: true, mocked: true, testMode: true };
   }
 
@@ -111,11 +183,7 @@ async function sendOtp(receptor, token, paramName = 'CODE') {
     }
   } catch (error) {
     const errorDetails = error.response ? JSON.stringify(error.response.data) : error.message;
-    const logFn = (typeof strapi !== 'undefined' && strapi.log)
-      ? strapi.log.error.bind(strapi.log)
-      : console.error;
-
-    logFn(`[SMS Service] Failed to send OTP via SMS.ir to ${receptor}: ${errorDetails}`);
+    getLogger('error')(`[SMS Service] Failed to send OTP via SMS.ir to ${receptor}: ${errorDetails}`);
     throw new Error(`SMS.ir verify error: ${errorDetails}`);
   }
 }
@@ -188,39 +256,18 @@ async function sendCourseTelegramLinkSms(receptor, { courseTitle, courseSlug, te
     : null;
   const paramName = process.env.SMSIR_COURSE_PARAM_NAME || 'LINK';
 
-  const client = getSmsirClient();
-  if (courseTemplateId && client) {
-    try {
-      const parameters = [
-        {
-          name: paramName,
-          value: cleanTelegramLink,
-        },
-      ];
-
-      const response = await client.SendVerifyCode(receptor, courseTemplateId, parameters);
-      if (response && response.data && (response.data.status === 1 || response.status === 200)) {
-        return { success: true, result: response.data, viaTemplate: true };
-      }
-    } catch (err) {
-      const errDetails = err.response ? JSON.stringify(err.response.data) : err.message;
-      const logFn = (typeof strapi !== 'undefined' && strapi.log)
-        ? strapi.log.warn.bind(strapi.log)
-        : console.warn;
-      logFn(`[SMS Service] SendVerifyCode for course failed: ${errDetails}. Falling back to direct SMS.`);
-    }
-  }
-
-  // ۲. ارسال پیام مستقیم (با ذکر نام دوره و لینک مستقیم گروه تلگرام)
+  // ۲. ارسال پیام مستقیم (با ذکر نام دوره و لینک مستقیم گروه تلگرام) در صورت عدم امکان ارسال با قالب
   const message = `ثبت نام شما در دوره ${title} موفقیت آمیز بود.\nلینک گروه تلگرام:\n${cleanTelegramLink}`;
 
-  const logFn = (typeof strapi !== 'undefined' && strapi.log)
-    ? strapi.log.info.bind(strapi.log)
-    : console.log;
-
-  logFn(`[SMS Service] Sending Telegram group link SMS to ${receptor} for course "${title}"...`);
-
-  return await sendDirectSms(receptor, message);
+  return await sendVerifyWithDirectFallback({
+    receptor,
+    templateId: courseTemplateId,
+    parameters: [{ name: paramName, value: cleanTelegramLink }],
+    fallbackMessage: message,
+    contextLabel: 'course',
+    fallbackLogMessage: `[SMS Service] Sending Telegram group link SMS to ${receptor} for course "${title}"...`,
+    isVerifySuccess: (response) => Boolean(response && response.data && (response.data.status === 1 || response.status === 200)),
+  });
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -240,7 +287,7 @@ async function sendCourseTelegramLinkSms(receptor, { courseTitle, courseSlug, te
  * @param {number|string|null} [options.amountNoor] - مقدار نور شارژشده
  * @returns {Promise<{success: boolean, mocked?: boolean, viaTemplate?: boolean, result?: any}>}
  */
-async function sendNoorWalletCreditedSms(receptor, { kind, amountNoor = null } = {}) {
+async function sendNoorWalletCreditedSmsInternal(receptor, { kind, amountNoor = null } = {}) {
   if (!receptor) {
     throw new Error('شماره گیرنده جهت ارسال پیامک شارژ کیف نور الزامی است.');
   }
@@ -250,19 +297,13 @@ async function sendNoorWalletCreditedSms(receptor, { kind, amountNoor = null } =
 
   if (phoneUtils.isTestPhoneNumber(receptor)) {
     const realReceptor = phoneUtils.extractTestPhone(receptor);
-    const logFn = (typeof strapi !== 'undefined' && strapi.log)
-      ? strapi.log.warn.bind(strapi.log)
-      : console.warn;
-    logFn(`[SMS Service - TEST BYPASS] No Noor SMS sent for test number: ${receptor} (Target: ${realReceptor}, kind: ${kind})`);
+    getLogger('warn')(`[SMS Service - TEST BYPASS] No Noor SMS sent for test number: ${receptor} (Target: ${realReceptor}, kind: ${kind})`);
     return { success: true, mocked: true, testMode: true };
   }
 
   const normalizedReceptor = phoneUtils.standardizePhoneNumber(receptor);
   if (!normalizedReceptor || !phoneUtils.isIranianPhoneNumber(normalizedReceptor)) {
-    const logFn = (typeof strapi !== 'undefined' && strapi.log)
-      ? strapi.log.warn.bind(strapi.log)
-      : console.warn;
-    logFn(`[SMS Service] Skipping Noor (${kind}) SMS for non-Iranian or invalid phone: ${receptor}`);
+    getLogger('warn')(`[SMS Service] Skipping Noor (${kind}) SMS for non-Iranian or invalid phone: ${receptor}`);
     return { success: false, skipped: true, reason: 'non_iranian_or_invalid_phone' };
   }
 
@@ -273,43 +314,27 @@ async function sendNoorWalletCreditedSms(receptor, { kind, amountNoor = null } =
     : '';
 
   const isGift = kind === 'gift';
-  const rawTemplateId = isGift
-    ? process.env.SMSIR_GIFT_NOOR_TEMPLATE_ID
-    : process.env.SMSIR_REFUND_NOOR_TEMPLATE_ID;
+  const templateEnvName = isGift ? 'SMSIR_GIFT_NOOR_TEMPLATE_ID' : 'SMSIR_REFUND_NOOR_TEMPLATE_ID';
+  const rawTemplateId = process.env[templateEnvName];
   const parsedTemplateId = Number(rawTemplateId);
-  const templateId = Number.isInteger(parsedTemplateId) && parsedTemplateId > 0 ? parsedTemplateId : null;
+  const templateId =
+    rawTemplateId !== undefined &&
+    String(rawTemplateId).trim() !== '' &&
+    Number.isInteger(parsedTemplateId) &&
+    parsedTemplateId > 0
+      ? parsedTemplateId
+      : null;
+
+  if (!templateId) {
+    getLogger('warn')(
+      `[SMS Service] ${templateEnvName} is missing or invalid (${rawTemplateId ?? 'unset'}); falling back to direct SMS for Noor (${kind}).`
+    );
+  }
+
   const rawParamName = isGift
     ? process.env.SMSIR_GIFT_NOOR_PARAM_NAME
     : process.env.SMSIR_REFUND_NOOR_PARAM_NAME;
   const paramName = (typeof rawParamName === 'string' && rawParamName.trim()) ? rawParamName.trim() : 'AMOUNT';
-
-  const client = getSmsirClient();
-  if (templateId && client && formattedAmount) {
-    try {
-      const parameters = [
-        {
-          name: paramName,
-          value: formattedAmount,
-        },
-      ];
-      const response = await client.SendVerifyCode(normalizedReceptor, templateId, parameters);
-      if (response?.data?.status === 1) {
-        return { success: true, result: response.data, viaTemplate: true };
-      }
-      const logFn = (typeof strapi !== 'undefined' && strapi.log)
-        ? strapi.log.warn.bind(strapi.log)
-        : console.warn;
-      logFn(
-        `[SMS Service] SendVerifyCode for Noor (${kind}) returned non-success status ${response?.data?.status}: ${response?.data?.message || 'Unknown'}. Falling back to direct SMS.`
-      );
-    } catch (err) {
-      const errDetails = err.response ? JSON.stringify(err.response.data) : err.message;
-      const logFn = (typeof strapi !== 'undefined' && strapi.log)
-        ? strapi.log.warn.bind(strapi.log)
-        : console.warn;
-      logFn(`[SMS Service] SendVerifyCode for Noor (${kind}) failed: ${errDetails}. Falling back to direct SMS.`);
-    }
-  }
 
   const amountLabel = hasValidAmount ? numericAmount.toLocaleString('fa-IR') : '';
   const message = isGift
@@ -320,12 +345,20 @@ async function sendNoorWalletCreditedSms(receptor, { kind, amountNoor = null } =
       ? `کاربر گرامی، مقدار ${amountLabel} نور به کیف نور شما در طرح الهی بازگشت داده شد.`
       : 'کاربر گرامی، مبلغ سفارش لغو یا برگشتی به کیف نور شما در طرح الهی بازگشت داده شد.');
 
-  const logFn = (typeof strapi !== 'undefined' && strapi.log)
-    ? strapi.log.info.bind(strapi.log)
-    : console.log;
-  logFn(`[SMS Service] Sending Noor (${kind}) SMS to ${normalizedReceptor}...`);
+  const parameters = formattedAmount ? [{ name: paramName, value: formattedAmount }] : [];
 
-  return await sendDirectSms(normalizedReceptor, message);
+  return await sendVerifyWithDirectFallback({
+    receptor: normalizedReceptor,
+    templateId,
+    parameters,
+    fallbackMessage: message,
+    contextLabel: `Noor (${kind})`,
+    fallbackLogMessage: `[SMS Service] Sending Noor (${kind}) SMS to ${normalizedReceptor}...`,
+  });
+}
+
+async function sendNoorWalletCreditedSms(receptor, options = {}) {
+  return await limitNoorSms(() => sendNoorWalletCreditedSmsInternal(receptor, options));
 }
 
 module.exports = {

@@ -9,6 +9,7 @@ const { toCode } = require('../../../services/financialEnums');
 const smsService = require('../../../services/smsService');
 
 const NOTIFICATION_UID = 'api::notification.notification';
+const inFlightNoorSmsKeys = new Set();
 
 const ALLOWED_NOTIFICATION_TYPES = new Set([
   'confirmed',
@@ -120,6 +121,8 @@ async function upsertNotificationCore(
     return { notification: null, created: false };
   }
 
+  let hasExistingEvent = false;
+
   // ۱. اگر دقیقاً همین رویداد (eventKey) با همین پیام به عنوان آخرین اعلان برای این rawId ثبت شده، دوباره نساز
   if (eventKey) {
     const existingSameEvent = await strapi.db.query(NOTIFICATION_UID).findMany({
@@ -132,9 +135,10 @@ async function upsertNotificationCore(
     });
 
     if (existingSameEvent && existingSameEvent.length > 0) {
+      hasExistingEvent = true;
       const latest = existingSameEvent[0];
       if (latest.notifMessage === message) {
-        return { notification: latest, created: false };
+        return { notification: latest, created: false, hasExistingEvent: true };
       }
     }
   }
@@ -178,7 +182,7 @@ async function upsertNotificationCore(
     ? await strapi.documents(NOTIFICATION_UID).create({ data })
     : await strapi.db.query(NOTIFICATION_UID).create({ data });
 
-  return { notification, created: true };
+  return { notification, created: true, hasExistingEvent };
 }
 
 module.exports = createCoreService(NOTIFICATION_UID, ({ strapi }) => ({
@@ -494,38 +498,59 @@ module.exports = createCoreService(NOTIFICATION_UID, ({ strapi }) => ({
       return { status: 'user_not_found' };
     }
 
-    const { notification, created } = await upsertNotificationCore(strapi, {
-      userId: user.id,
-      type,
-      title: title.trim(),
-      message: message.trim(),
-      hint: hint ? String(hint).trim() : null,
-      link: link ? String(link).trim() : '',
-      rawId: rawId ? String(rawId).trim() : '',
-      eventKey: eventKey.trim(),
-    });
-
+    const cleanEventKey = eventKey.trim();
     const smsKind = sms && typeof sms === 'object' ? sms.kind : null;
-    if (created && (smsKind === 'gift' || smsKind === 'refund')) {
-      const logWarn = strapi.log?.warn?.bind(strapi.log) || console.warn;
-      if (!user.phoneNumber) {
-        logWarn(`[Notification Service] Noor SMS skipped for event ${eventKey.trim()}: user ${cleanExternalUserId} has no phoneNumber.`);
-      } else {
-        // ارسال غیرمسدودکننده پس از ثبت اعلان تا پاسخ HTTP به ByeMoney معطل SMS.ir نشود
-        void Promise.resolve()
-          .then(() =>
-            smsService.sendNoorWalletCreditedSms(user.phoneNumber, {
-              kind: smsKind,
-              amountNoor: sms.amountNoor ?? null,
-            })
-          )
-          .catch((smsErr) => {
-            logWarn(`[Notification Service] Noor SMS failed for event ${eventKey.trim()}: ${smsErr?.message || smsErr}`);
-          });
-      }
+    const isNoorSms = smsKind === 'gift' || smsKind === 'refund';
+    const smsGuardKey = isNoorSms ? `${user.id}:${cleanEventKey}` : null;
+
+    let ownsSmsGuard = false;
+    let smsDispatched = false;
+    if (smsGuardKey && !inFlightNoorSmsKeys.has(smsGuardKey)) {
+      inFlightNoorSmsKeys.add(smsGuardKey);
+      ownsSmsGuard = true;
     }
 
-    return { status: 'ok', notification };
+    try {
+      const { notification, created, hasExistingEvent } = await upsertNotificationCore(strapi, {
+        userId: user.id,
+        type,
+        title: title.trim(),
+        message: message.trim(),
+        hint: hint ? String(hint).trim() : null,
+        link: link ? String(link).trim() : '',
+        rawId: rawId ? String(rawId).trim() : '',
+        eventKey: cleanEventKey,
+      });
+
+      if (isNoorSms && ownsSmsGuard && created && !hasExistingEvent) {
+        const logWarn = strapi.log?.warn?.bind(strapi.log) || console.warn;
+        if (!user.phoneNumber) {
+          logWarn(`[Notification Service] Noor SMS skipped for event ${cleanEventKey}: user ${cleanExternalUserId} has no phoneNumber.`);
+        } else {
+          smsDispatched = true;
+          // ارسال غیرمسدودکننده پس از ثبت اعلان تا پاسخ HTTP به ByeMoney معطل SMS.ir نشود
+          void Promise.resolve()
+            .then(() =>
+              smsService.sendNoorWalletCreditedSms(user.phoneNumber, {
+                kind: smsKind,
+                amountNoor: sms.amountNoor ?? null,
+              })
+            )
+            .catch((smsErr) => {
+              logWarn(`[Notification Service] Noor SMS failed for event ${cleanEventKey}: ${smsErr?.message || smsErr}`);
+            })
+            .finally(() => {
+              inFlightNoorSmsKeys.delete(smsGuardKey);
+            });
+        }
+      }
+
+      return { status: 'ok', notification };
+    } finally {
+      if (ownsSmsGuard && !smsDispatched) {
+        inFlightNoorSmsKeys.delete(smsGuardKey);
+      }
+    }
   },
 
   /**

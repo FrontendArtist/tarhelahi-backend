@@ -446,3 +446,129 @@ test('upsertExternalNotification برای شارژ کیف نور (هدیه و ب
   }
 });
 
+test('upsertExternalNotification برای یک userId+eventKey حتی با تغییر متن پیام دوباره پیامک نمی‌فرستد و در فراخوانی همزمان ضدتکرار است', async () => {
+  const smsService = require('../src/services/smsService');
+  const origSendNoor = smsService.sendNoorWalletCreditedSms;
+  const calls = [];
+  smsService.sendNoorWalletCreditedSms = async (receptor, opts) => {
+    await new Promise((resolve) => setTimeout(resolve, 15));
+    calls.push({ receptor, opts });
+    return { success: true, mocked: true };
+  };
+
+  try {
+    const { notifications, service } = createMockStrapi({
+      users: [{ id: 55, documentId: 'user-doc-55', phoneNumber: '09125556677' }],
+    });
+
+    // ۱. دو درخواست همزمان با userId و eventKey یکسان فقط یک پیامک بفرستند
+    const [c1, c2] = await Promise.all([
+      service.upsertExternalNotification({
+        externalUserId: 'user-doc-55',
+        type: 'confirmed',
+        title: 'کیف نور شما شارژ شد',
+        message: 'مقدار 100 نور هدیه اضافه شد.',
+        link: '/profile/wallet',
+        rawId: 'gift:concurrent-1',
+        eventKey: 'gift:concurrent-1:granted:55',
+        sms: { kind: 'gift', amountNoor: 100 },
+      }),
+      service.upsertExternalNotification({
+        externalUserId: 'user-doc-55',
+        type: 'confirmed',
+        title: 'کیف نور شما شارژ شد',
+        message: 'مقدار 100 نور هدیه اضافه شد.',
+        link: '/profile/wallet',
+        rawId: 'gift:concurrent-1',
+        eventKey: 'gift:concurrent-1:granted:55',
+        sms: { kind: 'gift', amountNoor: 100 },
+      }),
+    ]);
+    await new Promise((resolve) => setTimeout(resolve, 35));
+    assert.equal(c1.status, 'ok');
+    assert.equal(c2.status, 'ok');
+    assert.equal(calls.length, 1);
+
+    // ۲. درخواست بعدی با همان userId و eventKey ولی متن متفاوت باز هم نباید پیامک دوم بفرستد
+    const diffMsgRes = await service.upsertExternalNotification({
+      externalUserId: 'user-doc-55',
+      type: 'confirmed',
+      title: 'کیف نور شما شارژ شد',
+      message: 'متن به‌روزرسانی شده برای همان رویداد.',
+      link: '/profile/wallet',
+      rawId: 'gift:concurrent-1',
+      eventKey: 'gift:concurrent-1:granted:55',
+      sms: { kind: 'gift', amountNoor: 100 },
+    });
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    assert.equal(diffMsgRes.status, 'ok');
+    assert.equal(notifications.length >= 1, true);
+    assert.equal(calls.length, 1);
+  } finally {
+    smsService.sendNoorWalletCreditedSms = origSendNoor;
+  }
+});
+
+test('upsertExternalNotification کلید قفل همزمان را در صورت بروز خطا در finally آزاد می‌کند', async () => {
+  const smsService = require('../src/services/smsService');
+  const origSendNoor = smsService.sendNoorWalletCreditedSms;
+  const calls = [];
+  smsService.sendNoorWalletCreditedSms = async (receptor, opts) => {
+    calls.push({ receptor, opts });
+    return { success: true, mocked: true };
+  };
+
+  const { strapi, service } = createMockStrapi({
+    users: [{ id: 56, documentId: 'user-doc-56', phoneNumber: '09125558899' }],
+  });
+
+  const origQuery = strapi.db.query;
+  let shouldFailNotifCreate = true;
+  strapi.db.query = (uid) => {
+    const q = origQuery(uid);
+    if (uid === 'api::notification.notification') {
+      return {
+        ...q,
+        create: async (args) => {
+          if (shouldFailNotifCreate) {
+            throw new Error('Simulated DB error');
+          }
+          return q.create(args);
+        },
+      };
+    }
+    return q;
+  };
+
+  try {
+    await assert.rejects(
+      () =>
+        service.upsertExternalNotification({
+          externalUserId: 'user-doc-56',
+          type: 'confirmed',
+          title: 'شارژ کیف نور',
+          message: 'متن پیام',
+          eventKey: 'gift:retry-after-error:56',
+          sms: { kind: 'gift', amountNoor: 50 },
+        }),
+      /Simulated DB error/
+    );
+    assert.equal(calls.length, 0);
+
+    shouldFailNotifCreate = false;
+    const retryRes = await service.upsertExternalNotification({
+      externalUserId: 'user-doc-56',
+      type: 'confirmed',
+      title: 'شارژ کیف نور',
+      message: 'متن پیام',
+      eventKey: 'gift:retry-after-error:56',
+      sms: { kind: 'gift', amountNoor: 50 },
+    });
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.equal(retryRes.status, 'ok');
+    assert.equal(calls.length, 1);
+  } finally {
+    smsService.sendNoorWalletCreditedSms = origSendNoor;
+  }
+});
+
