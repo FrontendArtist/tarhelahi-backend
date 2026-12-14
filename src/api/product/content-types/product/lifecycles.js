@@ -69,9 +69,40 @@ async function storedPurchasePrice(where) {
   if (!where || typeof where !== 'object' || Object.keys(where).length === 0) return null;
   const row = await strapi.db.query(PRODUCT_UID).findOne({
     where,
-    select: ['purchasePrice'],
+    select: ['purchasePrice', 'hasVariants'],
+    populate: { variants: true },
   });
-  return row?.purchasePrice ?? null;
+  if (row?.purchasePrice != null && row.purchasePrice !== '') {
+    return row.purchasePrice;
+  }
+  if (row?.hasVariants === true && Array.isArray(row?.variants) && row.variants.length > 0) {
+    const ref = row.variants.find((v) => v?.isDefault && v?.purchasePrice != null)
+      || row.variants.find((v) => v?.purchasePrice != null);
+    return ref?.purchasePrice ?? null;
+  }
+  return null;
+}
+
+function hydrateParentPurchasePriceFromVariants(data) {
+  if (!data || data.hasVariants !== true || !Array.isArray(data.variants) || data.variants.length === 0) {
+    return;
+  }
+  for (const variant of data.variants) {
+    if (!variant || typeof variant !== 'object' || variant.__pivot) continue;
+    requirePurchasePrice(variant);
+    normalizeSupplyCostCurrency(variant);
+  }
+  const hasTopLevelCost = Object.prototype.hasOwnProperty.call(data, 'purchasePrice')
+    && data.purchasePrice != null
+    && data.purchasePrice !== '';
+  if (!hasTopLevelCost) {
+    const ref = data.variants.find((v) => v && !v.__pivot && v.isDefault && v.purchasePrice != null)
+      || data.variants.find((v) => v && !v.__pivot && v.purchasePrice != null);
+    if (ref) {
+      data.purchasePrice = Number(ref.purchasePrice);
+      data.purchasePriceCurrency = 'IRR';
+    }
+  }
 }
 
 function normalizeSupplyCostCurrency(data) {
@@ -102,6 +133,7 @@ module.exports = {
     if (!data || typeof data !== 'object') {
       throw new errors.ValidationError(EMPTY_ORIGIN_MESSAGE);
     }
+    hydrateParentPurchasePriceFromVariants(data);
     requirePurchasePrice(data);
     normalizeSupplyCostCurrency(data);
     if (hasRelationTarget(data.shippingOrigin)) return;
@@ -115,6 +147,7 @@ module.exports = {
   async beforeUpdate(event) {
     const data = event?.params?.data;
     if (!data || typeof data !== 'object') return;
+    hydrateParentPurchasePriceFromVariants(data);
     if (Object.prototype.hasOwnProperty.call(data, 'purchasePrice')) {
       requirePurchasePrice(data);
     } else if (isPublishing(data)) {

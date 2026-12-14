@@ -44,15 +44,39 @@ function documentMiddleware(strapi) {
 
     const draft = await strapi.db.query(PRODUCT_UID).findOne({
       where: { documentId, publishedAt: null },
+      populate: { variants: true },
     });
     const published = draft
       ? null
       : await strapi.db.query(PRODUCT_UID).findOne({
         where: { documentId, publishedAt: { $notNull: true } },
+        populate: { variants: true },
       });
     const row = draft || published;
     const fromParams = context.params?.data?.boxTypeId;
     const boxTypeId = fromParams != null ? fromParams : row?.boxTypeId;
+
+    const hasVariants = Boolean(resolveField(context.params?.data, row, 'hasVariants'));
+    if (hasVariants) {
+      const variants = resolveField(context.params?.data, row, 'variants');
+      if (!Array.isArray(variants) || variants.length === 0) {
+        throw new errors.ValidationError('برای کالای چندگزینه‌ای حداقل یک تنوع باید ثبت شود.');
+      }
+      for (const variant of variants) {
+        const effectiveBox = variant?.boxTypeId || boxTypeId;
+        if (!postexBoxes.resolve(effectiveBox)) {
+          throw new errors.ValidationError('جعبهٔ کالا تعیین نشده');
+        }
+        if (!isPositiveFiniteNumber(variant?.weight)) {
+          throw new errors.ValidationError('وزن کالا باید بیشتر از صفر ثبت شود.');
+        }
+        if (!isPositiveFiniteNumber(variant?.price)) {
+          throw new errors.ValidationError('قیمت کالا باید بیشتر از صفر ثبت شود.');
+        }
+      }
+      return next();
+    }
+
     if (!postexBoxes.resolve(boxTypeId)) {
       throw new errors.ValidationError('جعبهٔ کالا تعیین نشده');
     }

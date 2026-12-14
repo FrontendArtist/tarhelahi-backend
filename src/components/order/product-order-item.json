@@ -18,6 +18,9 @@
     "productId": {
       "type": "integer"
     },
+    "variantId": {
+      "type": "string"
+    },
     "slug": {
       "type": "string"
     },

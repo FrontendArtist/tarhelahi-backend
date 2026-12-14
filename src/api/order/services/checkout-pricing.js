@@ -81,10 +81,32 @@ async function priceCart(strapi, cartItems, context = {}) {
         title: `${course.title} - ${chapter.title}`, slug: `${course.slug}-chapter-${chapter.id}`,
         itemUrl: `/courses/${course.slug}`, price: validPrice(chapter.price) };
     } else if (item.type === 'product') {
-      const product = await publishedItem(strapi, 'api::product.product', item.documentId || item.id);
-      key = `product:${product.documentId}`;
-      priced = { id: product.id, documentId: product.documentId, type: 'product', productId: product.id,
-        title: product.title, slug: product.slug, itemUrl: `/product/${product.slug}`, price: discountedPrice(product) };
+      const product = await publishedItem(strapi, 'api::product.product', item.documentId || item.id, ['variants']);
+      if (product.hasVariants === true && Array.isArray(product.variants) && product.variants.length > 0) {
+        const variantId = typeof item.variantId === 'string' ? item.variantId.trim().toLowerCase() : '';
+        const variant = product.variants.find(
+          (v) => typeof v?.integrationId === 'string' && v.integrationId.trim().toLowerCase() === variantId,
+        );
+        if (!variant || variant.isAvailable === false) {
+          invalid('تنوع انتخاب‌شده برای این کالا معتبر یا موجود نیست.');
+        }
+        key = `product:${product.documentId}:${variantId}`;
+        priced = {
+          id: product.id,
+          documentId: product.documentId,
+          type: 'product',
+          productId: product.id,
+          variantId,
+          title: `${product.title} - ${variant.title}`,
+          slug: product.slug,
+          itemUrl: `/product/${product.slug}`,
+          price: discountedPrice({ ...product, price: variant.price }),
+        };
+      } else {
+        key = `product:${product.documentId}`;
+        priced = { id: product.id, documentId: product.documentId, type: 'product', productId: product.id,
+          title: product.title, slug: product.slug, itemUrl: `/product/${product.slug}`, price: discountedPrice(product) };
+      }
     } else {
       const lightAmount = Number(item.lightAmount);
       const rate = validPrice(context.lightToTomanRate);
@@ -190,7 +212,7 @@ async function createCheckout(strapi, input, save, reuse = order => order) {
             chapterId: item.chapterId,
             chapterIntegrationId: item.chapterIntegrationId || null,
           } : {})
-        } : { productId: item.productId, quantity: item.quantity }),
+        } : { productId: item.productId, ...(item.variantId ? { variantId: item.variantId } : {}), quantity: item.quantity }),
       })),
     };
     if (reusable && !isFree) {

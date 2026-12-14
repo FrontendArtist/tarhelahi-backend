@@ -14,10 +14,18 @@ async function productItems(strapi, items) {
     if (item.__component !== 'order.product-order-item' || item.slug === 'light-topup') {
       continue;
     }
+    if (!Number.isSafeInteger(item.quantity) || item.quantity < 1) {
+      stock.conflict('کالا یا تعداد سفارش معتبر نیست.');
+    }
+    if (typeof item.variantId === 'string' && item.variantId.trim()) {
+      const variantKey = item.variantId.trim().toLowerCase();
+      quantities.set(variantKey, (quantities.get(variantKey) || 0) + item.quantity);
+      continue;
+    }
     const product = item.productId ? await strapi.db.query(stock.PRODUCT_UID).findOne({
       where: { id: Number(item.productId) },
     }) : await strapi.db.query(stock.PRODUCT_UID).findOne({ where: { slug: item.slug } });
-    if (!product || !Number.isSafeInteger(item.quantity) || item.quantity < 1) {
+    if (!product) {
       stock.conflict('کالا یا تعداد سفارش معتبر نیست.');
     }
     quantities.set(product.documentId, (quantities.get(product.documentId) || 0) + item.quantity);
@@ -106,18 +114,89 @@ function documentMiddleware(strapi) {
     if (context.uid === stock.PRODUCT_UID) {
       return strapi.db.transaction(async ({ trx }) => {
         const documentId = context.params.documentId;
+        let existingDoc = null;
+        if (documentId) {
+          existingDoc = await strapi.db.query(stock.PRODUCT_UID).findOne({
+            where: { documentId, publishedAt: null },
+            populate: { variants: true },
+          }) || await strapi.db.query(stock.PRODUCT_UID).findOne({
+            where: { documentId, publishedAt: { $notNull: true } },
+            populate: { variants: true },
+          });
+        }
+        const existingVariantIds = (existingDoc?.variants || [])
+          .map((v) => (typeof v?.integrationId === 'string' ? v.integrationId.trim().toLowerCase() : null))
+          .filter(Boolean);
+        const incomingVariants = Array.isArray(context.params.data?.variants) ? context.params.data.variants : null;
+        const incomingVariantIds = (incomingVariants || [])
+          .map((v) => (typeof v?.integrationId === 'string' ? v.integrationId.trim().toLowerCase() : null))
+          .filter(Boolean);
+        const effectiveHasVariants = Object.prototype.hasOwnProperty.call(context.params.data || {}, 'hasVariants')
+          ? Boolean(context.params.data.hasVariants)
+          : Boolean(existingDoc?.hasVariants || (incomingVariants && incomingVariants.length > 0));
+
         let current;
         if (documentId) {
-          await stock.lock(trx, stock.PRODUCT_LOCK, documentId);
-          current = await stock.inventory(strapi, trx, documentId);
+          const allLockKeys = [...new Set([documentId, ...existingVariantIds, ...incomingVariantIds])].sort();
+          for (const key of allLockKeys) {
+            await stock.lock(trx, stock.PRODUCT_LOCK, key);
+          }
+          if (!effectiveHasVariants) {
+            current = await stock.inventory(strapi, trx, documentId);
+          }
           if (context.action === 'delete') {
-            const held = await trx(stock.RESERVATION_TABLE).where({ state: 'reserved' })
-              .whereJsonSupersetOf('items', [{ externalId: documentId }]).first();
-            if (held) {
-              stock.conflict('کالای دارای رزرو فعال قابل حذف نیست.');
+            for (const key of [documentId, ...existingVariantIds]) {
+              const held = await trx(stock.RESERVATION_TABLE).where({ state: 'reserved' })
+                .whereJsonSupersetOf('items', [{ externalId: key }]).first();
+              if (held) {
+                stock.conflict('کالای دارای رزرو فعال قابل حذف نیست.');
+              }
             }
           }
         }
+
+        if (effectiveHasVariants && incomingVariants && context.action !== 'delete') {
+          const resolvedVariants = [];
+          for (const variant of incomingVariants) {
+            const vId = typeof variant?.integrationId === 'string' ? variant.integrationId.trim().toLowerCase() : null;
+            const explicitVarStock = context.action === 'clone' ? undefined : variant?.stock;
+            if (explicitVarStock != null && (!Number.isSafeInteger(Number(explicitVarStock)) || Number(explicitVarStock) < 0)) {
+              stock.conflict('موجودی کالا معتبر نیست.');
+            }
+            let nextVarStock = explicitVarStock != null ? Number(explicitVarStock) : Number(variant?.stock ?? 0);
+            if (vId && context.action === 'update' && explicitVarStock == null && existingVariantIds.includes(vId)) {
+              const vInv = await stock.inventory(strapi, trx, vId);
+              nextVarStock = vInv.available_quantity;
+            }
+            resolvedVariants.push({ ...variant, stock: nextVarStock });
+          }
+          const totalStock = resolvedVariants.reduce(
+            (sum, v) => sum + (v.isAvailable === false ? 0 : Math.max(0, Number(v.stock) || 0)),
+            0,
+          );
+          context.params.data = {
+            ...context.params.data,
+            variants: resolvedVariants,
+            stock: totalStock,
+          };
+          const result = await next();
+          const targetId = context.action === 'clone' ? result?.documentId : documentId || result?.documentId;
+          if (targetId) {
+            for (const v of resolvedVariants) {
+              const vId = typeof v?.integrationId === 'string' ? v.integrationId.trim().toLowerCase() : null;
+              if (!vId) continue;
+              if (!documentId) {
+                await stock.lock(trx, stock.PRODUCT_LOCK, vId);
+              }
+              const row = await stock.inventory(strapi, trx, vId);
+              const qty = context.action === 'clone' ? row.available_quantity : Number(v.stock ?? row.available_quantity);
+              await trx(stock.INVENTORY_TABLE).where({ document_id: vId }).update({ available_quantity: qty });
+              await stock.mirror(strapi, trx, vId, qty);
+            }
+          }
+          return result;
+        }
+
         const explicitStock = context.action === 'clone' ? undefined : context.params.data?.stock;
         if (explicitStock != null &&
           (!Number.isSafeInteger(Number(explicitStock)) || Number(explicitStock) < 0)) {
@@ -134,7 +213,7 @@ function documentMiddleware(strapi) {
           return result;
         }
         const targetId = context.action === 'clone' ? result?.documentId : documentId || result?.documentId;
-        if (targetId) {
+        if (targetId && !effectiveHasVariants) {
           if (targetId !== documentId) {
             await stock.lock(trx, stock.PRODUCT_LOCK, targetId);
           }
@@ -142,6 +221,26 @@ function documentMiddleware(strapi) {
           const quantity = explicitStock != null ? Number(explicitStock) : row.available_quantity;
           await trx(stock.INVENTORY_TABLE).where({ document_id: targetId }).update({ available_quantity: quantity });
           await stock.mirror(strapi, trx, targetId, quantity);
+        } else if (targetId && effectiveHasVariants) {
+          const versions = await strapi.db.query(stock.PRODUCT_UID).findMany({
+            where: { documentId: targetId },
+            populate: { variants: true },
+            orderBy: { id: 'asc' },
+          });
+          const alreadyLocked = new Set(documentId ? [documentId, ...existingVariantIds, ...incomingVariantIds] : []);
+          const vIds = [...new Set(
+            (versions || [])
+              .flatMap((ver) => Array.isArray(ver?.variants) ? ver.variants : [])
+              .map((v) => (typeof v?.integrationId === 'string' ? v.integrationId.trim().toLowerCase() : null))
+              .filter(Boolean),
+          )].sort();
+          for (const vId of vIds) {
+            if (!alreadyLocked.has(vId)) {
+              await stock.lock(trx, stock.PRODUCT_LOCK, vId);
+            }
+            const row = await stock.inventory(strapi, trx, vId);
+            await stock.mirror(strapi, trx, vId, row.available_quantity);
+          }
         }
         return result;
       });

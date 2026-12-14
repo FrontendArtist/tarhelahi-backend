@@ -84,6 +84,45 @@ export interface OrderProductOrderItem extends Struct.ComponentSchema {
     quantity: Schema.Attribute.Integer;
     slug: Schema.Attribute.String;
     title: Schema.Attribute.String;
+    variantId: Schema.Attribute.String;
+  };
+}
+
+export interface ProductVariant extends Struct.ComponentSchema {
+  collectionName: 'components_product_variants';
+  info: {
+    description: '\u06AF\u0632\u06CC\u0646\u0647\u200C\u0647\u0627\u06CC \u062A\u0646\u0648\u0639 \u0645\u062D\u0635\u0648\u0644 (\u0645\u0627\u0646\u0646\u062F \u0648\u0632\u0646 \u06CC\u0627 \u0628\u0633\u062A\u0647\u200C\u0628\u0646\u062F\u06CC \u0628\u0627 \u0642\u06CC\u0645\u062A\u060C \u0647\u0632\u06CC\u0646\u0647 \u062A\u0623\u0645\u06CC\u0646\u060C \u0648\u0632\u0646 \u0648 \u0645\u0648\u062C\u0648\u062F\u06CC \u0645\u0633\u062A\u0642\u0644)';
+    displayName: 'ProductVariant';
+    icon: 'stack';
+  };
+  attributes: {
+    boxTypeId: Schema.Attribute.Enumeration<
+      [
+        'box1: \u067E\u0627\u06A9\u062A \u0646\u0627\u0645\u0647 A5 (22\u00D711\u00D72)',
+        'box2: \u067E\u0627\u06A9\u062A \u0646\u0627\u0645\u0647 A4 (31\u00D722\u00D72)',
+        'box3: \u067E\u0627\u06A9\u062A \u0646\u0627\u0645\u0647 A3 (45\u00D730\u00D72)',
+        'box4: \u062C\u0639\u0628\u0647 \u0633\u0627\u06CC\u0632 1 (10\u00D710\u00D715)',
+        'box5: \u062C\u0639\u0628\u0647 \u0633\u0627\u06CC\u0632 2 (15\u00D710\u00D720)',
+        'box6: \u062C\u0639\u0628\u0647 \u0633\u0627\u06CC\u0632 3 (20\u00D715\u00D720)',
+        'box7: \u062C\u0639\u0628\u0647 \u0633\u0627\u06CC\u0632 4 (20\u00D720\u00D730)',
+        'box8: \u062C\u0639\u0628\u0647 \u0633\u0627\u06CC\u0632 5 (25\u00D725\u00D735)',
+        'box9: \u062C\u0639\u0628\u0647 \u0633\u0627\u06CC\u0632 6 (25\u00D720\u00D745)',
+        'box10: \u062C\u0639\u0628\u0647 \u0633\u0627\u06CC\u0632 7 (30\u00D725\u00D740)',
+        'box11: \u062C\u0639\u0628\u0647 \u0633\u0627\u06CC\u0632 8 (40\u00D730\u00D745)',
+        'box12: \u062C\u0639\u0628\u0647 \u0633\u0627\u06CC\u0632 9 (45\u00D735\u00D750)',
+      ]
+    >;
+    integrationId: Schema.Attribute.String;
+    isAvailable: Schema.Attribute.Boolean & Schema.Attribute.DefaultTo<true>;
+    isDefault: Schema.Attribute.Boolean & Schema.Attribute.DefaultTo<false>;
+    price: Schema.Attribute.Decimal & Schema.Attribute.Required;
+    purchasePrice: Schema.Attribute.Decimal & Schema.Attribute.Private;
+    purchasePriceCurrency: Schema.Attribute.Enumeration<['IRR']> &
+      Schema.Attribute.Private;
+    sku: Schema.Attribute.String;
+    stock: Schema.Attribute.Integer & Schema.Attribute.DefaultTo<0>;
+    title: Schema.Attribute.String & Schema.Attribute.Required;
+    weight: Schema.Attribute.Decimal & Schema.Attribute.Required;
   };
 }
 
@@ -117,6 +156,7 @@ declare module '@strapi/strapi' {
       'form.question': FormQuestion;
       'order.course-order-item': OrderCourseOrderItem;
       'order.product-order-item': OrderProductOrderItem;
+      'product.variant': ProductVariant;
       'quran.ayah-tafsir': QuranAyahTafsir;
     }
   }

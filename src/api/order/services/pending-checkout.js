@@ -7,7 +7,8 @@ const { restoreStock } = require('./abandoned-order');
 function itemSignature(items) {
   return JSON.stringify(items.map(item => [
     item.__component, Number(item.courseId || 0), Number(item.chapterId || 0),
-    Number(item.productId || 0), Number(item.quantity ?? 1), Number(item.price),
+    Number(item.productId || 0), String(item.variantId || '').trim().toLowerCase(),
+    Number(item.quantity ?? 1), Number(item.price),
   ]).sort((a, b) => JSON.stringify(a).localeCompare(JSON.stringify(b))));
 }
 

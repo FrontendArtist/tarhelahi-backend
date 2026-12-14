@@ -104,3 +104,15 @@ test('موجودی کم‌شده با لغو برمی‌گردد و تکرار �
     physicalStock.releaseLegacy = originalRelease;
   }
 });
+
+test('حذف تنوع کالا با شناسه UUID معتبر پذیرفته می‌شود و سفارش معلق آن تنوع را لغو می‌کند', async () => {
+  const v1 = '11111111-1111-4111-8111-111111111111';
+  const v2 = '22222222-2222-4222-8222-222222222222';
+  const row = order({ items: [{ productId: 4, variantId: v1, quantity: 1 }] });
+  const f = fixture([row]);
+  assert.deepEqual(
+    await cancelAfterCartRemoval(f.strapi, input({ removedItemKey: `product:${v1}`, remainingItemKeys: [`product:${v2}`] })),
+    { canceledOrderIds: ['one'] },
+  );
+  assert.equal(row.orderStatus, 'canceled');
+});

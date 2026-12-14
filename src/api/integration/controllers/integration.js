@@ -276,38 +276,68 @@ module.exports = {
     }
 
     const trimmedExternalId = externalId.trim();
+    const normalizedExternalId = trimmedExternalId.toLowerCase();
 
-    // Strict lookup: resolve ONLY by the canonical external identifier (documentId)
-    const product =
+    // Strict lookup: resolve by canonical product documentId or variant integrationId
+    let product =
       (await strapi.db.query('api::product.product').findOne({
         where: { documentId: trimmedExternalId, publishedAt: { $notNull: true } },
+        populate: { variants: true },
       })) ||
       (await strapi.db.query('api::product.product').findOne({
         where: { documentId: trimmedExternalId },
+        populate: { variants: true },
       }));
+
+    let matchedVariant = null;
+    if (!product) {
+      product =
+        (await strapi.db.query('api::product.product').findOne({
+          where: { variants: { integrationId: normalizedExternalId }, publishedAt: { $notNull: true } },
+          populate: { variants: true },
+        })) ||
+        (await strapi.db.query('api::product.product').findOne({
+          where: { variants: { integrationId: normalizedExternalId } },
+          populate: { variants: true },
+        }));
+      if (product && Array.isArray(product.variants)) {
+        matchedVariant = product.variants.find(
+          (v) => typeof v?.integrationId === 'string' && v.integrationId.trim().toLowerCase() === normalizedExternalId,
+        ) || null;
+      }
+    }
 
     if (!product) {
       return ctx.notFound('Product not found');
     }
 
     const isPublished = Boolean(product.publishedAt != null);
-    const isAvailable = Boolean(
-      isPublished && (product.isAvailable ?? true) && ((product.stock ?? 1) > 0)
-    );
+    const targetRecord = matchedVariant || product;
+    const isAvailable = matchedVariant
+      ? Boolean(
+          isPublished
+          && product.hasVariants === true
+          && (product.isAvailable ?? true)
+          && (matchedVariant.isAvailable ?? true)
+          && ((matchedVariant.stock ?? 0) > 0),
+        )
+      : Boolean(
+          isPublished && (product.isAvailable ?? true) && ((product.stock ?? 1) > 0),
+        );
 
-    const basePriceNoor = Number(product.price ?? 0);
+    const basePriceNoor = Number(targetRecord.price ?? 0);
     // purchasePrice هزینه تأمین ریالی است، نه قیمت نور. مصرف‌کننده نباید آن را نور حساب کند.
     let unitSupplyCostAmount = null;
     let unitSupplyCostCurrency = null;
 
-    if (product.purchasePrice != null && product.purchasePrice !== '') {
-      const parsedCost = Number(product.purchasePrice);
+    if (targetRecord.purchasePrice != null && targetRecord.purchasePrice !== '') {
+      const parsedCost = Number(targetRecord.purchasePrice);
       if (!Number.isFinite(parsedCost) || parsedCost < 0) {
         return ctx.badRequest('unitSupplyCostAmount must be a non-negative IRR amount');
       }
-      const currency = product.purchasePriceCurrency == null || product.purchasePriceCurrency === ''
+      const currency = targetRecord.purchasePriceCurrency == null || targetRecord.purchasePriceCurrency === ''
         ? 'IRR'
-        : product.purchasePriceCurrency;
+        : targetRecord.purchasePriceCurrency;
       if (currency !== 'IRR') {
         return ctx.badRequest('unitSupplyCostCurrency must be IRR');
       }
@@ -318,14 +348,14 @@ module.exports = {
     return ctx.send({
       source: 'tarh_elahi',
       type: 'product',
-      externalId: product.documentId,
-      parentExternalId: null,
-      title: product.title,
+      externalId: matchedVariant ? normalizedExternalId : product.documentId,
+      parentExternalId: matchedVariant ? product.documentId : null,
+      title: matchedVariant ? `${product.title} - ${matchedVariant.title}` : product.title,
       slug: product.slug,
       priceNoor: basePriceNoor,
       unitSupplyCostAmount,
       unitSupplyCostCurrency,
-      stock: Number(product.stock ?? 0),
+      stock: Number(targetRecord.stock ?? 0),
       published: isPublished,
       available: isAvailable,
       updatedAt: product.updatedAt,

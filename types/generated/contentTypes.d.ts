@@ -1590,6 +1590,7 @@ export interface ApiProductProduct extends Struct.CollectionTypeSchema {
       > &
       Schema.Attribute.DefaultTo<0>;
     discountUntil: Schema.Attribute.DateTime;
+    hasVariants: Schema.Attribute.Boolean & Schema.Attribute.DefaultTo<false>;
     images: Schema.Attribute.Media<
       'images' | 'files' | 'videos' | 'audios',
       true
@@ -1624,6 +1625,8 @@ export interface ApiProductProduct extends Struct.CollectionTypeSchema {
     updatedAt: Schema.Attribute.DateTime;
     updatedBy: Schema.Attribute.Relation<'oneToOne', 'admin::user'> &
       Schema.Attribute.Private;
+    variantOptionLabel: Schema.Attribute.String;
+    variants: Schema.Attribute.Component<'product.variant', true>;
     weight: Schema.Attribute.Decimal;
   };
 }
