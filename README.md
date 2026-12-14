@@ -42,6 +42,6 @@ node --test tests/order-price-hotfix.test.js tests/pending-checkout.test.js test
 
 ## مراجع مشترک
 
-[راهنمای اسناد](../../ByeMoney/docs/README.md)، [تصمیم‌ها](../../ByeMoney/docs/architecture/ByeMoney-Decisions.md)، [کارهای باز](../../ByeMoney/TASKS.md)، [باگ‌های محمد](../../ByeMoney/HOTFIXES.md) و [شواهد آزمون](../../ByeMoney/docs/testing/Verification-Summary.md).
+[راهنمای اسناد](../../ByeMoney/docs/README.md)، [تصمیم‌ها](../../ByeMoney/docs/architecture/ByeMoney-Decisions.md)، [کارهای باز](../../ByeMoney/TASKS.md) و [باگ‌های محمد](../../ByeMoney/HOTFIXES.md).
 
-شرح تغییرات انجام‌شده در Git نگهداری می‌شود. برای شاخه‌ها CHANGELOG اجرایی، فهرست تسک یا قرارداد موازی نسازید؛ وضعیت master، شاخهٔ اتصال و محیط مستقر جدا ثبت شود.
+شرح تغییرات در Git است. برای شاخه‌ها فهرست تغییرات، فهرست تسک یا قرارداد موازی نسازید.
