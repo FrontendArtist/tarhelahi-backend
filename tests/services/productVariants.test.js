@@ -548,4 +548,72 @@ describe('Product variants schema, identity, validation, and cart quote', () => 
     expect(pendingCheckout.matchesPendingOrder(orderV1, dataV2, now)).toBe(false);
     expect(pendingCheckout.matchesPendingOrder(orderV1, dataV1Upper, now)).toBe(true);
   });
+
+  it('preserves existing variant inventory when update payload omits stock', async () => {
+    const physicalStockMiddleware = require('../../src/services/physicalStockMiddleware');
+    const existingDoc = {
+      id: 42,
+      documentId: 'prod-cheese',
+      hasVariants: true,
+      variants: [
+        { id: 10, integrationId: V1, title: '۱ کیلویی', price: 100, purchasePrice: 400000, weight: 1000, stock: 7 },
+      ],
+    };
+    const invUpdates = [];
+    const trx = Object.assign(
+      (table) => ({
+        where(cond) {
+          return {
+            forUpdate: () => ({
+              first: async () => (table === stockReservation.INVENTORY_TABLE && cond.document_id === V1
+                ? { document_id: V1, available_quantity: 7 }
+                : null),
+            }),
+            first: async () => null,
+            update: async (patch) => {
+              invUpdates.push({ table, cond, patch });
+              return 1;
+            },
+          };
+        },
+      }),
+      { raw: async () => {} },
+    );
+    const strapi = {
+      db: {
+        transaction: (cb) => cb({ trx }),
+        metadata: {
+          get(uid) {
+            if (uid === stockReservation.PRODUCT_UID) {
+              return { tableName: 'products', attributes: { documentId: { columnName: 'document_id' }, stock: { columnName: 'stock' } } };
+            }
+            return { tableName: 'components_product_variants', attributes: { integrationId: { columnName: 'integration_id' }, stock: { columnName: 'stock' } } };
+          },
+        },
+        query: () => ({
+          findOne: async () => existingDoc,
+          findMany: async () => [existingDoc],
+        }),
+      },
+    };
+
+    const identityMw = variantIdentity.documentMiddleware(strapi);
+    const stockMw = physicalStockMiddleware.documentMiddleware(strapi);
+    const context = {
+      uid: 'api::product.product',
+      action: 'update',
+      params: {
+        documentId: 'prod-cheese',
+        data: {
+          variants: [{ id: 10, integrationId: V1, title: '۱ کیلویی جدید', price: 150, weight: 1000 }],
+        },
+      },
+    };
+
+    await identityMw(context, () => stockMw(context, async () => ({ documentId: 'prod-cheese' })));
+
+    expect(context.params.data.variants[0].stock).toBe(7);
+    expect(context.params.data.stock).toBe(7);
+    expect(invUpdates.find((u) => u.table === stockReservation.INVENTORY_TABLE)?.patch).toEqual({ available_quantity: 7 });
+  });
 });

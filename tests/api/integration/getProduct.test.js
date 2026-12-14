@@ -283,6 +283,49 @@ describe('ByeMoney Integration - getProduct Endpoint', () => {
       await integrationController.getProduct(ctx);
       expect(ctx.badRequest).toHaveBeenCalledWith('unitSupplyCostAmount must be a non-negative IRR amount');
     });
+
+    it('should mark parent product with active variants as unavailable while keeping variant lookup available', async () => {
+      const variantUuid = '11111111-1111-4111-8111-111111111111';
+      const parentWithVariants = {
+        id: 12,
+        documentId: 'prod-parent-variants',
+        title: 'پنیر محلی',
+        slug: 'local-cheese',
+        price: 100,
+        stock: 5,
+        hasVariants: true,
+        isAvailable: true,
+        publishedAt: '2026-09-17T00:00:00.000Z',
+        updatedAt: '2026-09-17T00:00:00.000Z',
+        variants: [
+          { integrationId: variantUuid, title: '۱ کیلویی', price: 100, stock: 5, isAvailable: true },
+        ],
+      };
+
+      mockProductQuery.findOne.mockResolvedValueOnce(parentWithVariants);
+      const parentCtx = {
+        params: { externalId: 'prod-parent-variants' },
+        badRequest: jest.fn(),
+        notFound: jest.fn(),
+        send: jest.fn((data) => data),
+      };
+      const parentRes = await integrationController.getProduct(parentCtx);
+      expect(parentRes.available).toBe(false);
+
+      mockProductQuery.findOne.mockResolvedValueOnce(null);
+      mockProductQuery.findOne.mockResolvedValueOnce(null);
+      mockProductQuery.findOne.mockResolvedValueOnce(parentWithVariants);
+      const variantCtx = {
+        params: { externalId: variantUuid },
+        badRequest: jest.fn(),
+        notFound: jest.fn(),
+        send: jest.fn((data) => data),
+      };
+      const variantRes = await integrationController.getProduct(variantCtx);
+      expect(variantRes.available).toBe(true);
+      expect(variantRes.externalId).toBe(variantUuid);
+      expect(variantRes.parentExternalId).toBe('prod-parent-variants');
+    });
   });
 
   describe('Service Policy Security (is-service-authenticated)', () => {

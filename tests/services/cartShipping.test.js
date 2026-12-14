@@ -23,11 +23,17 @@ function settingsQuery(settings, cities = []) {
   };
 }
 
+function parseShippingLog(call) {
+  const message = call?.[0];
+  expect(typeof message).toBe('string');
+  expect(message.startsWith('[SHIPPING_CONFLICT] ')).toBe(true);
+  return JSON.parse(message.slice('[SHIPPING_CONFLICT] '.length));
+}
+
 function expectShippingLog(strapi, level, fields) {
-  expect(strapi.log[level]).toHaveBeenCalledWith(
-    expect.objectContaining(fields),
-    '[SHIPPING_CONFLICT]',
-  );
+  const calls = strapi.log[level].mock.calls;
+  expect(calls.length).toBeGreaterThan(0);
+  expect(parseShippingLog(calls[0])).toEqual(expect.objectContaining(fields));
   expect(strapi.log[level === 'error' ? 'warn' : 'error']).not.toHaveBeenCalled();
 }
 
@@ -90,17 +96,14 @@ describe('cartShipping (SHIP-BOX-TYPE)', () => {
       reason: 'SHIPPING_CONFIG_ERROR',
       message: GENERIC,
     });
-    expect(strapi.log.error).toHaveBeenCalledWith(
-      expect.objectContaining({
-        reason: 'SHIPPING_CONFIG_ERROR',
-        productIds: ['p-30-1'],
-        itemIds: ['p-30-1'],
-        originId: null,
-        diagnostic: 'نرخ ریال به نور برای ارسال تنظیم نشده است.',
-      }),
-      '[SHIPPING_CONFLICT]',
-    );
-    expect(strapi.log.error.mock.calls[0][0].diagnostic).toMatch(/نرخ/);
+    expectShippingLog(strapi, 'error', {
+      reason: 'SHIPPING_CONFIG_ERROR',
+      productIds: ['p-30-1'],
+      itemIds: ['p-30-1'],
+      originId: null,
+      diagnostic: 'نرخ ریال به نور برای ارسال تنظیم نشده است.',
+    });
+    expect(parseShippingLog(strapi.log.error.mock.calls[0]).diagnostic).toMatch(/نرخ/);
     const error = await cartShipping.calculate(strapi, [product(30)], { city: 'تهران' }).catch((caught) => caught);
     expect(error.message).not.toMatch(LEAK);
   });
@@ -653,20 +656,17 @@ describe('cartShipping (SHIP-BOX-TYPE)', () => {
         reason: 'SHIPPING_CONFIG_ERROR',
         message: GENERIC,
       }));
-      expect(strapi.log.error).toHaveBeenCalledWith(
-        expect.objectContaining({
-          reason: 'SHIPPING_CONFIG_ERROR',
-          diagnostic: 'هزینهٔ بسته‌بندی معتبر نیست.',
-        }),
-        '[SHIPPING_CONFLICT]',
-      );
+      expectShippingLog(strapi, 'error', {
+        reason: 'SHIPPING_CONFIG_ERROR',
+        diagnostic: 'هزینهٔ بسته‌بندی معتبر نیست.',
+      });
       expect(() => cartShipping.shippingStamp({
         costMode: 'fixed',
         fixedAmountInNoor: 40,
         rialPerNoorForShipping: 10000,
         freeShippingThresholdInNoor: -5,
       })).toThrow(expect.objectContaining({ message: GENERIC, reason: 'SHIPPING_CONFIG_ERROR' }));
-      const leaked = strapi.log.error.mock.calls.map((call) => call[0].diagnostic).join(' ');
+      const leaked = strapi.log.error.mock.calls.map((call) => parseShippingLog(call).diagnostic).join(' ');
       expect(leaked).toMatch(/بسته‌بندی/);
       expect(leaked).toMatch(/آستانه/);
     } finally {

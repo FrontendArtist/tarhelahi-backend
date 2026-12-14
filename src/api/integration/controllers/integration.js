@@ -313,6 +313,9 @@ module.exports = {
 
     const isPublished = Boolean(product.publishedAt != null);
     const targetRecord = matchedVariant || product;
+    const hasActiveVariants = Boolean(
+      product.hasVariants === true && Array.isArray(product.variants) && product.variants.length > 0,
+    );
     const isAvailable = matchedVariant
       ? Boolean(
           isPublished
@@ -322,7 +325,7 @@ module.exports = {
           && ((matchedVariant.stock ?? 0) > 0),
         )
       : Boolean(
-          isPublished && (product.isAvailable ?? true) && ((product.stock ?? 1) > 0),
+          isPublished && !hasActiveVariants && (product.isAvailable ?? true) && ((product.stock ?? 1) > 0),
         );
 
     const rawPriceNoor = Number(targetRecord.price ?? 0);

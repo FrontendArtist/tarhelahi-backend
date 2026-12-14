@@ -110,9 +110,17 @@ function normalizeVariants(variants, existing = [], regenerate = false) {
       invalid('واحد هزینه تأمین فقط IRR مجاز است.');
     }
 
-    const rawStock = variant.stock == null || variant.stock === '' ? 0 : Number(variant.stock);
-    if (!Number.isSafeInteger(rawStock) || rawStock < 0) {
-      invalid('موجودی تنوع کالا معتبر نیست.');
+    const hasStock = Object.prototype.hasOwnProperty.call(variant, 'stock')
+      && variant.stock !== undefined && variant.stock !== null && variant.stock !== '';
+    let resolvedStock;
+    if (hasStock) {
+      const parsedStock = Number(variant.stock);
+      if (!Number.isSafeInteger(parsedStock) || parsedStock < 0) {
+        invalid('موجودی تنوع کالا معتبر نیست.');
+      }
+      resolvedStock = parsedStock;
+    } else if (!matchedExisting || regenerate) {
+      resolvedStock = 0;
     }
 
     const baseVariant = regenerate
@@ -122,17 +130,22 @@ function normalizeVariants(variants, existing = [], regenerate = false) {
       })()
       : variant;
 
-    return {
+    const normalizedVariant = {
       ...baseVariant,
       integrationId,
       title,
       price,
       purchasePrice: parsedCost,
       purchasePriceCurrency: 'IRR',
-      stock: rawStock,
       isAvailable: variant.isAvailable !== false,
       isDefault: Boolean(variant.isDefault),
     };
+    if (resolvedStock !== undefined) {
+      normalizedVariant.stock = resolvedStock;
+    } else {
+      delete normalizedVariant.stock;
+    }
+    return normalizedVariant;
   });
 
   if (normalized.length > 0) {
@@ -177,11 +190,13 @@ function rollupParentFromVariants(data, normalizedVariants) {
     data.price = Math.min(...pricePool);
   }
 
-  data.stock = normalizedVariants.reduce((sum, v) => {
-    if (v.isAvailable === false) return sum;
-    const qty = Number(v.stock ?? 0);
-    return sum + (Number.isFinite(qty) && qty > 0 ? Math.trunc(qty) : 0);
-  }, 0);
+  if (normalizedVariants.every((v) => v.stock != null)) {
+    data.stock = normalizedVariants.reduce((sum, v) => {
+      if (v.isAvailable === false) return sum;
+      const qty = Number(v.stock ?? 0);
+      return sum + (Number.isFinite(qty) && qty > 0 ? Math.trunc(qty) : 0);
+    }, 0);
+  }
 
   if (referenceVariant && referenceVariant.purchasePrice != null && referenceVariant.purchasePrice !== '') {
     data.purchasePrice = Number(referenceVariant.purchasePrice);
