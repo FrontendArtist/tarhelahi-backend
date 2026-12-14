@@ -325,7 +325,16 @@ module.exports = {
           isPublished && (product.isAvailable ?? true) && ((product.stock ?? 1) > 0),
         );
 
-    const basePriceNoor = Number(targetRecord.price ?? 0);
+    const rawPriceNoor = Number(targetRecord.price ?? 0);
+    let basePriceNoor = rawPriceNoor;
+    if (matchedVariant) {
+      const { parseVariantSalePrice, VARIANT_SALE_PRICE_MESSAGE } = require('../../../services/productVariantIdentity');
+      const wholePrice = parseVariantSalePrice(rawPriceNoor);
+      if (wholePrice == null) {
+        return ctx.badRequest(VARIANT_SALE_PRICE_MESSAGE);
+      }
+      basePriceNoor = wholePrice;
+    }
     // purchasePrice هزینه تأمین ریالی است، نه قیمت نور. مصرف‌کننده نباید آن را نور حساب کند.
     let unitSupplyCostAmount = null;
     let unitSupplyCostCurrency = null;

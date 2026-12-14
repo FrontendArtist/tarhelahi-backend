@@ -2,6 +2,7 @@
 
 const { createHash } = require('node:crypto');
 const { discountedPrice } = require('../api/order/services/checkout-pricing');
+const variantIdentity = require('./productVariantIdentity');
 const { resolveItem, assertOwnership, quoteChapteredCourse } = require('./chapterCatalog');
 const stock = require('./stockReservation');
 const shipping = require('./cartShipping');
@@ -288,6 +289,15 @@ async function quoteInContext(strapi, input, items, buyer, address, options = {}
       }
       basePrice = Number(record.price);
       price = discountedPrice(record);
+      if (record.variantIntegrationId) {
+        const wholeBase = variantIdentity.parseVariantSalePrice(basePrice);
+        const wholePrice = variantIdentity.parseVariantSalePrice(price);
+        if (wholeBase == null || wholePrice == null) {
+          invalid('قیمت پایهٔ قلم معتبر نیست.');
+        }
+        basePrice = wholeBase;
+        price = wholePrice;
+      }
     } else {
       try {
         resolved = await resolveItem(strapi, item.externalId);

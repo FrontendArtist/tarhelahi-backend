@@ -4,6 +4,7 @@ const { errors: { ValidationError } } = require('@strapi/utils');
 const invalid = message => { throw new ValidationError(message); };
 const { lockPendingCheckout, findPendingCheckout, cancelSupersededCheckouts } = require('./pending-checkout');
 const { quoteChapteredCourse } = require('../../../services/chapterCatalog');
+const variantIdentity = require('../../../services/productVariantIdentity');
 
 function validPrice(value) {
   if (value == null || String(value).trim() === '' || !Number.isFinite(Number(value)) || Number(value) < 0) {
@@ -90,6 +91,10 @@ async function priceCart(strapi, cartItems, context = {}) {
         if (!variant || variant.isAvailable === false) {
           invalid('تنوع انتخاب‌شده برای این کالا معتبر یا موجود نیست.');
         }
+        const variantBase = variantIdentity.parseVariantSalePrice(variant.price);
+        if (variantBase == null) {
+          invalid(variantIdentity.VARIANT_SALE_PRICE_MESSAGE);
+        }
         key = `product:${product.documentId}:${variantId}`;
         priced = {
           id: product.id,
@@ -100,7 +105,7 @@ async function priceCart(strapi, cartItems, context = {}) {
           title: `${product.title} - ${variant.title}`,
           slug: product.slug,
           itemUrl: `/product/${product.slug}`,
-          price: discountedPrice({ ...product, price: variant.price }),
+          price: discountedPrice({ ...product, price: variantBase }),
         };
       } else {
         key = `product:${product.documentId}`;

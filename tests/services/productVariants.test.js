@@ -5,6 +5,7 @@ const path = require('node:path');
 const variantIdentity = require('../../src/services/productVariantIdentity');
 const productBoxTypeMiddleware = require('../../src/services/productBoxTypeMiddleware');
 const physicalCartQuote = require('../../src/services/physicalCartQuote');
+const lifecycles = require('../../src/api/product/content-types/product/lifecycles');
 const stockReservation = require('../../src/services/stockReservation');
 const pendingCheckout = require('../../src/api/order/services/pending-checkout');
 
@@ -17,6 +18,9 @@ describe('Product variants schema, identity, validation, and cart quote', () => 
     const schemaPath = path.join(__dirname, '../../src/components/product/variant.json');
     const schema = JSON.parse(fs.readFileSync(schemaPath, 'utf8'));
     expect(schema.attributes.purchasePrice.private).toBe(true);
+    expect(schema.attributes.purchasePrice.type).toBe('decimal');
+    expect(schema.attributes.price.type).toBe('integer');
+    expect(schema.attributes.price.min).toBe(0);
     expect(schema.attributes.purchasePriceCurrency.private).toBe(true);
     expect(schema.attributes.purchasePriceCurrency.enum).toEqual(['IRR']);
     expect(() =>
@@ -88,6 +92,11 @@ describe('Product variants schema, identity, validation, and cart quote', () => 
 
     await expect(mw({ uid: 'api::product.product', action: 'publish', params: { documentId: 'prod-cheese' } }, next)).resolves.toBe('ok');
     expect(next).toHaveBeenCalledTimes(1);
+
+    draft.variants[0].price = 12.5;
+    await expect(mw({ uid: 'api::product.product', action: 'publish', params: { documentId: 'prod-cheese' } }, next))
+      .rejects.toThrow('قیمت فروش تنوع باید عدد صحیح و نامنفی نور باشد.');
+    draft.variants[0].price = 100;
 
     draft.variants[1].weight = 0;
     await expect(mw({ uid: 'api::product.product', action: 'publish', params: { documentId: 'prod-cheese' } }, next))
@@ -247,6 +256,56 @@ describe('Product variants schema, identity, validation, and cart quote', () => 
         address,
       ),
     ).rejects.toMatchObject({ status: 409, code: 'CART_UNAVAILABLE' });
+
+    cheese.variants[0].price = 12.5;
+    await expect(
+      physicalCartQuote.quote(
+        strapi,
+        { cartId: CART_ID, buyerExternalUserId: 'buyer-1', items: [{ externalId: V1, type: 'product', quantity: 1 }] },
+        [{ externalId: V1, type: 'product', quantity: 1 }],
+        buyer,
+        address,
+      ),
+    ).rejects.toMatchObject({ status: 400, message: 'قیمت پایهٔ قلم معتبر نیست.' });
+  });
+
+  it('rejects decimal variant sale prices on create and update and accepts integer Noor', async () => {
+    expect(() =>
+      variantIdentity.normalizeVariants([{ title: 'اعشاری', price: 12.5, purchasePrice: 1000, weight: 500, stock: 1 }]),
+    ).toThrow('قیمت فروش تنوع باید عدد صحیح و نامنفی نور باشد.');
+
+    const saved = variantIdentity.normalizeVariants([
+      { title: 'صحیح', price: 12, purchasePrice: 1000, weight: 500, stock: 1 },
+    ]);
+    expect(saved[0].price).toBe(12);
+    expect(Number.isInteger(saved[0].price)).toBe(true);
+
+    await expect(lifecycles.beforeCreate({
+      params: {
+        data: {
+          hasVariants: true,
+          shippingOrigin: { id: 1 },
+          variants: [{ title: 'اعشاری', price: 12.5, purchasePrice: 1000 }],
+        },
+      },
+    })).rejects.toThrow('قیمت فروش تنوع باید عدد صحیح و نامنفی نور باشد.');
+
+    await expect(lifecycles.beforeUpdate({
+      params: { data: { variants: [{ title: 'اعشاری', price: '12.5', purchasePrice: 1000 }] } },
+    })).rejects.toThrow('قیمت فروش تنوع باید عدد صحیح و نامنفی نور باشد.');
+
+    const created = {
+      hasVariants: true,
+      shippingOrigin: { id: 1 },
+      variants: [{ title: 'صحیح', price: 12, purchasePrice: 400000 }],
+    };
+    await lifecycles.beforeCreate({ params: { data: created } });
+    expect(created.variants[0].price).toBe(12);
+
+    const updated = { variants: [{ title: 'صحیح', price: '20', purchasePrice: 400000 }] };
+    await lifecycles.beforeUpdate({ params: { data: updated } });
+    expect(updated.variants[0].price).toBe(20);
+    expect(Number.isInteger(updated.variants[0].price)).toBe(true);
   });
 
   it('allows admin create/update with private purchasePrice and preserves publishedAt: null unpublish', async () => {

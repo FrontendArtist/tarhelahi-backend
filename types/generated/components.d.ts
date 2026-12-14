@@ -115,7 +115,14 @@ export interface ProductVariant extends Struct.ComponentSchema {
     integrationId: Schema.Attribute.String;
     isAvailable: Schema.Attribute.Boolean & Schema.Attribute.DefaultTo<true>;
     isDefault: Schema.Attribute.Boolean & Schema.Attribute.DefaultTo<false>;
-    price: Schema.Attribute.Decimal & Schema.Attribute.Required;
+    price: Schema.Attribute.Integer &
+      Schema.Attribute.Required &
+      Schema.Attribute.SetMinMax<
+        {
+          min: 0;
+        },
+        number
+      >;
     purchasePrice: Schema.Attribute.Decimal & Schema.Attribute.Private;
     purchasePriceCurrency: Schema.Attribute.Enumeration<['IRR']> &
       Schema.Attribute.Private;

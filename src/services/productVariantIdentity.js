@@ -9,8 +9,32 @@ const RESERVATION_TABLE = 'physical_stock_reservations';
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 const VARIANT_IDENTITY_LOCK = 1869767803;
 
+const VARIANT_SALE_PRICE_MESSAGE = 'قیمت فروش تنوع باید عدد صحیح و نامنفی نور باشد.';
+
 function invalid(message) {
   throw new errors.ValidationError(message);
+}
+
+function parseVariantSalePrice(value) {
+  if (typeof value === 'boolean' || value == null) return null;
+  let numeric = value;
+  if (typeof value === 'string') {
+    const trimmed = value.trim();
+    if (!trimmed) return null;
+    numeric = Number(trimmed);
+  } else if (typeof value !== 'number') {
+    return null;
+  }
+  if (!Number.isFinite(numeric) || !Number.isInteger(numeric) || numeric < 0 || !Number.isSafeInteger(numeric)) {
+    return null;
+  }
+  return numeric;
+}
+
+function assertVariantSalePrice(value) {
+  const parsed = parseVariantSalePrice(value);
+  if (parsed == null) invalid(VARIANT_SALE_PRICE_MESSAGE);
+  return parsed;
 }
 
 function conflict(message) {
@@ -66,6 +90,8 @@ function normalizeVariants(variants, existing = [], regenerate = false) {
     }
 
     const matchedExisting = prevById || byUuid.get(integrationId) || null;
+    const hasPrice = Object.prototype.hasOwnProperty.call(variant, 'price') && variant.price !== undefined;
+    const price = assertVariantSalePrice(hasPrice ? variant.price : matchedExisting?.price);
     const hasPurchasePrice = Object.prototype.hasOwnProperty.call(variant, 'purchasePrice') && variant.purchasePrice !== undefined;
     const resolvedPurchasePrice = hasPurchasePrice ? variant.purchasePrice : matchedExisting?.purchasePrice;
 
@@ -100,6 +126,7 @@ function normalizeVariants(variants, existing = [], regenerate = false) {
       ...baseVariant,
       integrationId,
       title,
+      price,
       purchasePrice: parsedCost,
       purchasePriceCurrency: 'IRR',
       stock: rawStock,
@@ -358,7 +385,10 @@ module.exports = {
   VARIANT_UID,
   UUID,
   VARIANT_IDENTITY_LOCK,
+  VARIANT_SALE_PRICE_MESSAGE,
   hasActiveVariants,
+  parseVariantSalePrice,
+  assertVariantSalePrice,
   normalizeVariants,
   rollupParentFromVariants,
   assertRemovedVariantsDeletable,
