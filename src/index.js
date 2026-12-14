@@ -8,6 +8,7 @@ module.exports = {
    * The register hook runs before the application is fully initialized.
    */
   register({ strapi }) {
+    strapi.documents.use(require('./services/productVariantIdentity').documentMiddleware(strapi));
     strapi.documents.use(require('./services/physicalStockMiddleware').documentMiddleware(strapi));
     strapi.documents.use(require('./services/chapterIdentity').documentMiddleware(strapi));
     strapi.documents.use(require('./services/chapterDeletionGuard').documentMiddleware(strapi));

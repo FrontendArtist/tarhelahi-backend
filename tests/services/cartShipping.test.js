@@ -97,16 +97,14 @@ describe('cartShipping (SHIP-BOX-TYPE)', () => {
       reason: 'SHIPPING_CONFIG_ERROR',
       message: GENERIC,
     });
-    expect(strapi.log.error).toHaveBeenCalled();
-    const firstLog = parseShippingLog(strapi.log.error.mock.calls[0]);
-    expect(firstLog).toEqual(expect.objectContaining({
+    expectShippingLog(strapi, 'error', {
       reason: 'SHIPPING_CONFIG_ERROR',
       productIds: ['p-30-1'],
       itemIds: ['p-30-1'],
       originId: null,
       diagnostic: 'نرخ ریال به نور برای ارسال تنظیم نشده است.',
-    }));
-    expect(firstLog.diagnostic).toMatch(/نرخ/);
+    });
+    expect(parseShippingLog(strapi.log.error.mock.calls[0]).diagnostic).toMatch(/نرخ/);
     const error = await cartShipping.calculate(strapi, [product(30)], { city: 'تهران' }).catch((caught) => caught);
     expect(error.message).not.toMatch(LEAK);
   });
@@ -659,11 +657,10 @@ describe('cartShipping (SHIP-BOX-TYPE)', () => {
         reason: 'SHIPPING_CONFIG_ERROR',
         message: GENERIC,
       }));
-      expect(strapi.log.error).toHaveBeenCalled();
-      expect(parseShippingLog(strapi.log.error.mock.calls[0])).toEqual(expect.objectContaining({
+      expectShippingLog(strapi, 'error', {
         reason: 'SHIPPING_CONFIG_ERROR',
         diagnostic: 'هزینهٔ بسته‌بندی معتبر نیست.',
-      }));
+      });
       expect(() => cartShipping.shippingStamp({
         costMode: 'fixed',
         fixedAmountInNoor: 40,

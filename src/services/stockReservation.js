@@ -1,6 +1,7 @@
 'use strict';
 
 const PRODUCT_UID = 'api::product.product';
+const VARIANT_UID = 'product.variant';
 const INVENTORY_TABLE = 'physical_product_inventory';
 const RESERVATION_TABLE = 'physical_stock_reservations';
 const RETURN_TABLE = 'physical_stock_returns';
@@ -9,6 +10,13 @@ const RETURN_TABLE = 'physical_stock_returns';
 const RESERVATION_LOCK = 1869767800;
 const PRODUCT_LOCK = 1869767801;
 const RESERVATION_TTL_MS = 30 * 60 * 1000;
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+function normalizeExternalId(value) {
+  if (typeof value !== 'string') return '';
+  const trimmed = value.trim();
+  return UUID_RE.test(trimmed) ? trimmed.toLowerCase() : trimmed;
+}
 
 function conflict(message) {
   const error = new Error(message);
@@ -44,15 +52,16 @@ function normalizeItems(items) {
   }
   const seen = new Set();
   const normalized = selection.map((item) => {
+    const extId = normalizeExternalId(item?.externalId);
     if (
-      typeof item.externalId !== 'string' || !item.externalId.trim() ||
+      !extId ||
       !Number.isSafeInteger(item.quantity) || item.quantity <= 0 ||
-      seen.has(item.externalId)
+      seen.has(extId)
     ) {
       conflict('اقلام رزرو موجودی معتبر نیستند.');
     }
-    seen.add(item.externalId);
-    return { externalId: item.externalId, quantity: item.quantity, type: 'product' };
+    seen.add(extId);
+    return { externalId: extId, quantity: item.quantity, type: 'product' };
   });
   return normalized.sort((left, right) => left.externalId < right.externalId ? -1 : 1);
 }
@@ -68,6 +77,7 @@ async function lockProducts(trx, items) {
 }
 
 async function inventory(strapi, trx, externalId) {
+  externalId = normalizeExternalId(externalId);
   let row = await trx(INVENTORY_TABLE).where({ document_id: externalId }).forUpdate().first();
   if (!row) {
     const versions = await strapi.db.query(PRODUCT_UID).findMany({
@@ -75,10 +85,25 @@ async function inventory(strapi, trx, externalId) {
       orderBy: { id: 'asc' },
     });
     const product = versions.find((version) => version.publishedAt) || versions[0];
-    if (!product) {
-      lineFailure({ externalId, quantity: 1 }, 'SALE_STOPPED');
+    let quantity;
+    if (product) {
+      quantity = Number(product.stock ?? 0);
+    } else {
+      const normalizedId = String(externalId).trim().toLowerCase();
+      const variantOwners = await strapi.db.query(PRODUCT_UID).findMany({
+        where: { variants: { integrationId: normalizedId } },
+        populate: { variants: true },
+        orderBy: { id: 'asc' },
+      });
+      const owner = variantOwners.find((version) => version.publishedAt) || variantOwners[0];
+      const variant = owner?.variants?.find(
+        (v) => typeof v?.integrationId === 'string' && v.integrationId.trim().toLowerCase() === normalizedId,
+      );
+      if (!variant) {
+        lineFailure({ externalId, quantity: 1 }, 'SALE_STOPPED');
+      }
+      quantity = Number(variant.stock ?? 0);
     }
-    const quantity = Number(product.stock ?? 0);
     if (!Number.isSafeInteger(quantity) || quantity < 0) {
       conflict('موجودی ثبت‌شدهٔ کالا معتبر نیست.');
     }
@@ -91,19 +116,91 @@ async function inventory(strapi, trx, externalId) {
 }
 
 async function mirror(strapi, trx, externalId, quantity) {
+  externalId = normalizeExternalId(externalId);
   const metadata = strapi.db.metadata.get(PRODUCT_UID);
   // تغییر مستقیم شمارنده از اجرای دوبارهٔ lifecycle یا ساخت نسخهٔ منتشرشده جلوگیری می‌کند.
-  await trx(metadata.tableName)
+  const updatedCount = await trx(metadata.tableName)
     .where(metadata.attributes.documentId.columnName, externalId)
     .update({ [metadata.attributes.stock.columnName]: quantity });
+
+  if (updatedCount) {
+    return;
+  }
+
+  const variantMeta = strapi.db.metadata.get(VARIANT_UID);
+  if (!variantMeta) {
+    return;
+  }
+  const normalizedId = String(externalId).trim().toLowerCase();
+  const integrationCol = variantMeta.attributes?.integrationId?.columnName || 'integration_id';
+  const stockCol = variantMeta.attributes?.stock?.columnName || 'stock';
+  const variantUpdated = await trx(variantMeta.tableName)
+    .where(integrationCol, normalizedId)
+    .update({ [stockCol]: quantity });
+
+  if (!variantUpdated) {
+    return;
+  }
+
+  const queryRepo = strapi.db.query(PRODUCT_UID);
+  const owners = typeof queryRepo.findMany === 'function'
+    ? await queryRepo.findMany({
+      where: { variants: { integrationId: normalizedId } },
+      populate: { variants: true },
+      orderBy: { id: 'asc' },
+    })
+    : [await queryRepo.findOne({
+      where: { variants: { integrationId: normalizedId } },
+      populate: { variants: true },
+    })].filter(Boolean);
+
+  for (const owner of owners || []) {
+    if (!owner?.documentId || !Array.isArray(owner.variants)) continue;
+    let aggregateStock = 0;
+    for (const v of owner.variants) {
+      if (v?.isAvailable === false) continue;
+      const vId = typeof v?.integrationId === 'string' ? v.integrationId.trim().toLowerCase() : null;
+      if (vId === normalizedId) {
+        aggregateStock += Math.max(0, Number(quantity) || 0);
+      } else if (vId) {
+        const invRow = await trx(INVENTORY_TABLE).where({ document_id: vId }).first();
+        const qty = invRow ? Number(invRow.available_quantity) : Number(v?.stock ?? 0);
+        aggregateStock += Math.max(0, Number.isFinite(qty) ? qty : 0);
+      } else {
+        aggregateStock += Math.max(0, Number(v?.stock ?? 0));
+      }
+    }
+    const targetQuery = owner.id != null
+      ? trx(metadata.tableName).where({ id: owner.id })
+      : trx(metadata.tableName).where(metadata.attributes.documentId.columnName, owner.documentId);
+    await targetQuery.update({ [metadata.attributes.stock.columnName]: aggregateStock });
+  }
+}
+
+function buildEffectiveVariantRecord(product, variant, normalizedId) {
+  return {
+    ...product,
+    parentDocumentId: product.documentId,
+    variantIntegrationId: normalizedId,
+    variantTitle: variant.title,
+    variantSku: variant.sku || null,
+    title: `${product.title} - ${variant.title}`,
+    price: variant.price,
+    purchasePrice: variant.purchasePrice,
+    purchasePriceCurrency: variant.purchasePriceCurrency || 'IRR',
+    weight: variant.weight,
+    boxTypeId: variant.boxTypeId || product.boxTypeId,
+    stock: variant.stock,
+    isAvailable: Boolean(product.isAvailable !== false && variant.isAvailable !== false),
+  };
 }
 
 async function assertPublished(strapi, item) {
-  const populateOrigin = { shippingOrigin: { populate: ['city'] } };
+  const populate = { shippingOrigin: { populate: ['city'] }, variants: true };
   let product = await strapi.documents(PRODUCT_UID).findOne({
     documentId: item.externalId,
     status: 'published',
-    populate: populateOrigin,
+    populate,
   });
   if (!product && (/^\d+$/.test(String(item.externalId)))) {
     const raw = await strapi.db.query(PRODUCT_UID).findOne({
@@ -114,14 +211,48 @@ async function assertPublished(strapi, item) {
       product = await strapi.documents(PRODUCT_UID).findOne({
         documentId: raw.documentId,
         status: 'published',
-        populate: populateOrigin,
+        populate,
       });
     }
   }
-  if (!product || product.isAvailable === false) {
+  if (product) {
+    if (product.hasVariants === true && Array.isArray(product.variants) && product.variants.length > 0) {
+      lineFailure(item, 'SALE_STOPPED');
+    }
+    if (product.isAvailable === false) {
+      lineFailure(item, 'SALE_STOPPED');
+    }
+    return product;
+  }
+
+  const normalizedId = String(item.externalId || '').trim().toLowerCase();
+  if (!normalizedId) {
     lineFailure(item, 'SALE_STOPPED');
   }
-  return product;
+
+  const rawOwner = await strapi.db.query(PRODUCT_UID).findOne({
+    where: { variants: { integrationId: normalizedId }, publishedAt: { $notNull: true } },
+    populate,
+  });
+  let owner = null;
+  if (rawOwner?.documentId) {
+    owner = await strapi.documents(PRODUCT_UID).findOne({
+      documentId: rawOwner.documentId,
+      status: 'published',
+      populate,
+    });
+    if (!owner) {
+      owner = rawOwner;
+    }
+  }
+  const variant = owner?.variants?.find(
+    (v) => typeof v?.integrationId === 'string' && v.integrationId.trim().toLowerCase() === normalizedId,
+  );
+  if (!owner || owner.isAvailable === false || !owner.hasVariants || !variant || variant.isAvailable === false) {
+    lineFailure(item, 'SALE_STOPPED');
+  }
+  item.externalId = normalizedId;
+  return buildEffectiveVariantRecord(owner, variant, normalizedId);
 }
 
 async function reserve(strapi, trx, reservationId, selection, { adopt = false } = {}) {
@@ -212,7 +343,9 @@ async function transition(strapi, trx, reservationId, action) {
 // همان operationId با همان محتوا بدون اثر تکرار می‌شود و با محتوای دیگر تعارض دارد.
 async function restock(strapi, trx, { operationId, cartId, lines }) {
   await lock(trx, RESERVATION_LOCK, `return:${operationId}`);
-  const sorted = [...lines].sort((left, right) => left.purchaseId < right.purchaseId ? -1 : 1);
+  const sorted = [...lines]
+    .map((line) => ({ ...line, externalId: normalizeExternalId(line.externalId) }))
+    .sort((left, right) => left.purchaseId < right.purchaseId ? -1 : 1);
   const previous = await trx(RETURN_TABLE).where({ operation_id: operationId }).orderBy('purchase_id');
   if (previous.length > 0) {
     const same = previous.length === sorted.length && previous.every((row, index) =>
@@ -254,6 +387,7 @@ async function restock(strapi, trx, { operationId, cartId, lines }) {
 }
 
 async function available(strapi, externalId) {
+  externalId = normalizeExternalId(externalId);
   const row = await strapi.db.connection(INVENTORY_TABLE).where({ document_id: externalId }).first();
   if (row) {
     return row.available_quantity;
@@ -263,7 +397,7 @@ async function available(strapi, externalId) {
 }
 
 module.exports = {
-  PRODUCT_UID, INVENTORY_TABLE, RESERVATION_TABLE, PRODUCT_LOCK, RESERVATION_LOCK,
-  RESERVATION_TTL_MS, RETURN_TABLE, reserve, transition, restock, available, inventory, mirror,
+  PRODUCT_UID, VARIANT_UID, INVENTORY_TABLE, RESERVATION_TABLE, PRODUCT_LOCK, RESERVATION_LOCK,
+  RESERVATION_TTL_MS, RETURN_TABLE, normalizeExternalId, reserve, transition, restock, available, inventory, mirror,
   lock, lockProducts, assertPublished, lineFailure, conflict,
 };

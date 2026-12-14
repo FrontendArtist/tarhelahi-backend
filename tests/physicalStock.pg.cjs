@@ -268,6 +268,136 @@ test('رزرو اتمیک کالای فیزیکی روی PostgreSQL', {
       await assert.rejects(table(stock.RETURN_TABLE).insert({ operation_id: 'o', purchase_id: 'p', cart_id: 'c',
         document_id: 'a', quantity: 0, created_at: new Date() }), /physical_stock_returns_quantity_positive/);
     });
+
+    await t.test('رزرو هم‌زمان، تثبیت، آزادسازی و برگشت موجودی تنوع‌ها (variants) روی PostgreSQL', async () => {
+      await knex.schema.withSchema(schema).createTable('components_product_variants', (b) => {
+        b.increments('id');
+        b.integer('product_row_id');
+        b.string('integration_id');
+        b.string('title');
+        b.integer('stock');
+        b.boolean('is_available');
+      });
+
+      const v1 = randomUUID();
+      const v2 = randomUUID();
+      await table(stock.RETURN_TABLE).delete();
+      await table(stock.RESERVATION_TABLE).delete();
+      await table(stock.INVENTORY_TABLE).delete();
+      await table('products').delete();
+
+      const [pubProd] = await table('products').insert({
+        document_id: 'cheese-doc', stock: 4, published_at: new Date(), is_available: true,
+      }).returning('*');
+      const [draftProd] = await table('products').insert({
+        document_id: 'cheese-doc', stock: 4, published_at: null, is_available: true,
+      }).returning('*');
+      await table('components_product_variants').insert([
+        { product_row_id: pubProd.id, integration_id: v1, title: '۱ کیلویی', stock: 1, is_available: true },
+        { product_row_id: pubProd.id, integration_id: v2, title: '۲ کیلویی', stock: 3, is_available: true },
+        { product_row_id: draftProd.id, integration_id: v1, title: '۱ کیلویی', stock: 1, is_available: true },
+        { product_row_id: draftProd.id, integration_id: v2, title: '۲ کیلویی', stock: 3, is_available: true },
+      ]);
+
+      const hydrateProduct = async (row) => {
+        if (!row) return null;
+        const vars = await table('components_product_variants').where({ product_row_id: row.id }).orderBy('id');
+        return {
+          ...product(row),
+          hasVariants: true,
+          title: 'پنیر محلی',
+          variants: vars.map((v) => ({
+            id: v.id,
+            integrationId: v.integration_id,
+            title: v.title,
+            stock: v.stock,
+            isAvailable: v.is_available,
+          })),
+        };
+      };
+
+      const variantStrapi = {
+        db: {
+          connection: knex,
+          transaction: (callback) => transaction((trx) => callback({ trx })),
+          metadata: {
+            get: (uid) => uid === stock.VARIANT_UID
+              ? {
+                tableName: `${schema}.components_product_variants`,
+                attributes: { integrationId: { columnName: 'integration_id' }, stock: { columnName: 'stock' } },
+              }
+              : {
+                tableName: `${schema}.products`,
+                attributes: { documentId: { columnName: 'document_id' }, stock: { columnName: 'stock' } },
+              },
+          },
+          query: (uid) => uid === 'api::byemoney-cart.byemoney-cart'
+            ? { findOne: async ({ where }) => carts.get(where.cartId) || null }
+            : {
+              findOne: async ({ where }) => {
+                if (where?.variants?.integrationId) {
+                  const vRow = await table('components_product_variants')
+                    .join(`${schema}.products`, 'products.id', 'components_product_variants.product_row_id')
+                    .where('components_product_variants.integration_id', where.variants.integrationId)
+                    .modify((qb) => {
+                      if (where.publishedAt?.$notNull) qb.whereNotNull('products.published_at');
+                    })
+                    .select('products.*')
+                    .first();
+                  return hydrateProduct(vRow);
+                }
+                return hydrateProduct(await table('products').where({ document_id: where.documentId }).first());
+              },
+              findMany: async ({ where }) => {
+                if (where?.variants?.integrationId) {
+                  const rows = await table('products')
+                    .whereIn('id', table('components_product_variants').where({ integration_id: where.variants.integrationId }).select('product_row_id'))
+                    .orderBy('id');
+                  return Promise.all(rows.map(hydrateProduct));
+                }
+                const rows = await table('products').where({ document_id: where.documentId }).orderBy('id');
+                return Promise.all(rows.map(hydrateProduct));
+              },
+            },
+        },
+        documents: () => ({
+          findOne: async ({ documentId }) => hydrateProduct(
+            await table('products').where({ document_id: documentId }).whereNotNull('published_at').first(),
+          ),
+        }),
+      };
+
+      const vReserve = (id, items) => transaction((trx) => stock.reserve(variantStrapi, trx, id, items));
+      const vTransition = (id, action) => transaction((trx) => stock.transition(variantStrapi, trx, id, action));
+
+      // دو خریدار هم‌زمان روی آخرین واحد تنوع v1 (با حروف بزرگ و کوچک UUID)
+      const raceResults = await Promise.allSettled([
+        vReserve('v-buyer-1', [item(v1.toUpperCase(), 1)]),
+        vReserve('v-buyer-2', [item(v1, 1)]),
+      ]);
+      assert.equal(raceResults.filter((r) => r.status === 'fulfilled').length, 1);
+      assert.equal(raceResults.find((r) => r.status === 'rejected').reason.lineError.reason, 'OUT_OF_STOCK');
+      assert.equal(await quantity(v1), 0);
+      assert.deepEqual((await table('components_product_variants').where({ integration_id: v1 }).orderBy('id')).map((r) => r.stock), [0, 0]);
+      assert.deepEqual((await table('products').where({ document_id: 'cheese-doc' }).orderBy('id')).map((r) => r.stock), [3, 3]);
+
+      // خرید هم‌زمان تنوع v2 مستقل از اتمام v1 موفق است
+      await vReserve('v-buyer-3', [item(v2, 2)]);
+      assert.equal(await quantity(v2), 1);
+      assert.deepEqual((await table('products').where({ document_id: 'cheese-doc' }).orderBy('id')).map((r) => r.stock), [1, 1]);
+
+      // تثبیت و سپس برگشت موجودی (restock) با UUID حروف بزرگ
+      await vTransition('v-buyer-3', 'commit');
+      const res = await transaction((trx) => stock.restock(variantStrapi, trx, {
+        operationId: randomUUID(),
+        cartId: 'v-buyer-3',
+        lines: [{ purchaseId: randomUUID(), externalId: v2.toUpperCase(), quantity: 2, maxQuantity: 2 }],
+      }));
+      assert.equal(res.restocked, true);
+      assert.equal(await quantity(v2), 3);
+      assert.deepEqual((await table('components_product_variants').where({ integration_id: v2 }).orderBy('id')).map((r) => r.stock), [3, 3]);
+      assert.deepEqual((await table('products').where({ document_id: 'cheese-doc' }).orderBy('id')).map((r) => r.stock), [3, 3]);
+    });
   } finally {
     await knex.schema.dropSchemaIfExists(schema, true);
     await knex.destroy();

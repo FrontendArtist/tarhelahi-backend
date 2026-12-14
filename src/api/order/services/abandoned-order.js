@@ -4,9 +4,15 @@ const ORDER_UID = 'api::order.order';
 const keyOf = item => {
   if (item.chapterId) return `chapter:${item.chapterId}`;
   if (item.courseId) return `course:${item.courseId}`;
+  if (typeof item.variantId === 'string' && item.variantId.trim()) {
+    return `product:${item.variantId.trim().toLowerCase()}`;
+  }
   return item.productId ? `product:${item.productId}` : null;
 };
-const validKey = key => typeof key === 'string' && /^(course|chapter|product):[1-9]\d*$/.test(key);
+const validKey = key => typeof key === 'string' && (
+  /^(course|chapter|product):[1-9]\d*$/.test(key) ||
+  /^product:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(key)
+);
 
 async function restoreStock(strapi, trx, order) {
   await require('../../../services/physicalStockMiddleware').releaseLegacy(strapi, trx, order);
@@ -17,7 +23,8 @@ async function cancelAfterCartRemoval(strapi, input) {
       !Array.isArray(remainingItemKeys) || remainingItemKeys.length > 500 || !remainingItemKeys.every(validKey)) {
     return { error: 'اطلاعات حذف قلم از سبد نامعتبر است.' };
   }
-  const remaining = new Set(remainingItemKeys);
+  const normalizedRemovedKey = removedItemKey.toLowerCase();
+  const remaining = new Set(remainingItemKeys.map(k => k.toLowerCase()));
   const repository = strapi.db.query(ORDER_UID);
   const orders = await repository.findMany({
     where: { user: { id: userId }, paymentMethod: 'online', orderStatus: 'pending', paymentStatus: 'pending_payment' },
@@ -27,7 +34,7 @@ async function cancelAfterCartRemoval(strapi, input) {
   for (const order of orders) {
     const keys = (order.items || []).map(keyOf);
     // فقط حذف دستی قلم همین سفارش، پس از حذف آخرین قلم آن، مجوز لغو می‌دهد.
-    if (!keys.includes(removedItemKey) || keys.some(key => !key || remaining.has(key))) continue;
+    if (!keys.includes(normalizedRemovedKey) || keys.some(key => !key || remaining.has(key))) continue;
     // شرط وضعیت در خود UPDATE است؛ رسیدن پرداخت موفق بین خواندن و نوشتن باعث لغو آن نمی‌شود.
     const changed = await strapi.db.transaction(async ({ trx }) => {
       const result = await repository.updateMany({

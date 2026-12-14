@@ -99,6 +99,20 @@
       "type": "boolean",
       "default": true
     },
+    "hasVariants": {
+      "type": "boolean",
+      "default": false
+    },
+    "variantOptionLabel": {
+      "type": "string",
+      "required": false
+    },
+    "variants": {
+      "type": "component",
+      "repeatable": true,
+      "component": "product.variant",
+      "required": false
+    },
     "shippingOrigin": {
       "type": "relation",
       "relation": "manyToOne",

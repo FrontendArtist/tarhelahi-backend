@@ -43,6 +43,9 @@ const LABEL_PATCHES = {
     categories: 'دسته‌بندی‌ها',
     tags: 'برچسب‌ها',
     comments: 'نظرات',
+    hasVariants: 'دارای تنوع (وزن / بسته‌بندی)',
+    variantOptionLabel: 'عنوان انتخاب‌گر تنوع',
+    variants: 'تنوع‌های محصول',
   },
   'api::address.address': {
     cityLink: 'شهر',
@@ -109,6 +112,82 @@ function applyLabels(metadatas, labels, readonlyFields = [], descriptions = {}) 
   return { changed, metadatas: next };
 }
 
+const COMPONENT_LABEL_PATCHES = {
+  'product.variant': {
+    title: 'عنوان تنوع (مثلاً ۱ کیلویی)',
+    sku: 'کد کالا (SKU)',
+    price: 'قیمت فروش (نور)',
+    purchasePrice: 'قیمت خرید / تأمین (ریال)',
+    weight: 'وزن (گرم)',
+    boxTypeId: 'جعبه پستکس (اختیاری)',
+    stock: 'موجودی انبار',
+    isAvailable: 'موجود / فعال',
+    isDefault: 'گزینه پیش‌فرض',
+  },
+};
+
+const COMPONENT_HIDDEN_FIELDS = {
+  'product.variant': ['integrationId', 'purchasePriceCurrency'],
+};
+
+const COMPONENT_MAIN_FIELD = {
+  'product.variant': 'title',
+};
+
+function applyHiddenFields(conf, hiddenFields = [], mainField = null) {
+  if (!conf || typeof conf !== 'object') {
+    return { changed: false, conf };
+  }
+  let changed = false;
+  const hiddenSet = new Set(hiddenFields);
+  const next = {
+    ...conf,
+    settings: { ...(conf.settings || {}) },
+    metadatas: { ...(conf.metadatas || {}) },
+    layouts: { ...(conf.layouts || {}) },
+  };
+
+  if (mainField && next.settings.mainField !== mainField) {
+    next.settings.mainField = mainField;
+    changed = true;
+  }
+  if (mainField && hiddenSet.has(next.settings.defaultSortBy)) {
+    next.settings.defaultSortBy = mainField;
+    changed = true;
+  }
+
+  for (const field of hiddenFields) {
+    const current = next.metadatas[field] || {};
+    if (current.edit?.visible !== false || current.edit?.editable !== false) {
+      next.metadatas[field] = {
+        ...current,
+        edit: { ...(current.edit || {}), visible: false, editable: false },
+      };
+      changed = true;
+    }
+  }
+
+  if (Array.isArray(next.layouts.edit)) {
+    const filteredEdit = next.layouts.edit
+      .map((row) => (Array.isArray(row) ? row.filter((cell) => !hiddenSet.has(cell?.name)) : row))
+      .filter((row) => !Array.isArray(row) || row.length > 0);
+    if (JSON.stringify(filteredEdit) !== JSON.stringify(next.layouts.edit)) {
+      next.layouts.edit = filteredEdit;
+      changed = true;
+    }
+  }
+
+  if (Array.isArray(next.layouts.list)) {
+    const filteredList = next.layouts.list.filter((name) => !hiddenSet.has(name));
+    if (JSON.stringify(filteredList) !== JSON.stringify(next.layouts.list)) {
+      next.layouts.list = filteredList;
+      changed = true;
+    }
+  }
+
+  return { changed, conf: next };
+}
+
 async function ensureShippingCmLabels(strapi) {
   const ctService = strapi.plugin?.('content-manager')?.service?.('content-types');
   for (const [uid, labels] of Object.entries(LABEL_PATCHES)) {
@@ -135,6 +214,33 @@ async function ensureShippingCmLabels(strapi) {
       continue;
     }
     await store.set({ value: { ...conf, metadatas } });
+  }
+
+  const compService = strapi.plugin?.('content-manager')?.service?.('components');
+  for (const [uid, labels] of Object.entries(COMPONENT_LABEL_PATCHES)) {
+    const key = `configuration_components::${uid}`;
+    const store = strapi.store({ type: 'plugin', name: 'content_manager', key });
+    let conf = await store.get();
+    if ((!conf || typeof conf !== 'object') && compService) {
+      const comp = strapi.components?.[uid];
+      if (comp) {
+        await compService.findConfiguration(comp);
+        conf = await store.get();
+      }
+    }
+    if (!conf || typeof conf !== 'object') {
+      continue;
+    }
+    const labelRes = applyLabels(conf.metadatas, labels);
+    const hiddenRes = applyHiddenFields(
+      { ...conf, metadatas: labelRes.metadatas },
+      COMPONENT_HIDDEN_FIELDS[uid] || [],
+      COMPONENT_MAIN_FIELD[uid] || null,
+    );
+    if (!labelRes.changed && !hiddenRes.changed) {
+      continue;
+    }
+    await store.set({ value: hiddenRes.conf });
   }
 }
 

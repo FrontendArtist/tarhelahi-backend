@@ -4,6 +4,7 @@ const { errors: { ValidationError } } = require('@strapi/utils');
 const invalid = message => { throw new ValidationError(message); };
 const { lockPendingCheckout, findPendingCheckout, cancelSupersededCheckouts } = require('./pending-checkout');
 const { quoteChapteredCourse } = require('../../../services/chapterCatalog');
+const variantIdentity = require('../../../services/productVariantIdentity');
 
 function validPrice(value) {
   if (value == null || String(value).trim() === '' || !Number.isFinite(Number(value)) || Number(value) < 0) {
@@ -81,10 +82,36 @@ async function priceCart(strapi, cartItems, context = {}) {
         title: `${course.title} - ${chapter.title}`, slug: `${course.slug}-chapter-${chapter.id}`,
         itemUrl: `/courses/${course.slug}`, price: validPrice(chapter.price) };
     } else if (item.type === 'product') {
-      const product = await publishedItem(strapi, 'api::product.product', item.documentId || item.id);
-      key = `product:${product.documentId}`;
-      priced = { id: product.id, documentId: product.documentId, type: 'product', productId: product.id,
-        title: product.title, slug: product.slug, itemUrl: `/product/${product.slug}`, price: discountedPrice(product) };
+      const product = await publishedItem(strapi, 'api::product.product', item.documentId || item.id, ['variants']);
+      if (product.hasVariants === true && Array.isArray(product.variants) && product.variants.length > 0) {
+        const variantId = typeof item.variantId === 'string' ? item.variantId.trim().toLowerCase() : '';
+        const variant = product.variants.find(
+          (v) => typeof v?.integrationId === 'string' && v.integrationId.trim().toLowerCase() === variantId,
+        );
+        if (!variant || variant.isAvailable === false) {
+          invalid('تنوع انتخاب‌شده برای این کالا معتبر یا موجود نیست.');
+        }
+        const variantBase = variantIdentity.parseVariantSalePrice(variant.price);
+        if (variantBase == null) {
+          invalid(variantIdentity.VARIANT_SALE_PRICE_MESSAGE);
+        }
+        key = `product:${product.documentId}:${variantId}`;
+        priced = {
+          id: product.id,
+          documentId: product.documentId,
+          type: 'product',
+          productId: product.id,
+          variantId,
+          title: `${product.title} - ${variant.title}`,
+          slug: product.slug,
+          itemUrl: `/product/${product.slug}`,
+          price: discountedPrice({ ...product, price: variantBase }),
+        };
+      } else {
+        key = `product:${product.documentId}`;
+        priced = { id: product.id, documentId: product.documentId, type: 'product', productId: product.id,
+          title: product.title, slug: product.slug, itemUrl: `/product/${product.slug}`, price: discountedPrice(product) };
+      }
     } else {
       const lightAmount = Number(item.lightAmount);
       const rate = validPrice(context.lightToTomanRate);
@@ -190,7 +217,7 @@ async function createCheckout(strapi, input, save, reuse = order => order) {
             chapterId: item.chapterId,
             chapterIntegrationId: item.chapterIntegrationId || null,
           } : {})
-        } : { productId: item.productId, quantity: item.quantity }),
+        } : { productId: item.productId, ...(item.variantId ? { variantId: item.variantId } : {}), quantity: item.quantity }),
       })),
     };
     if (reusable && !isFree) {

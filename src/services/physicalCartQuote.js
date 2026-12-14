@@ -2,6 +2,7 @@
 
 const { createHash } = require('node:crypto');
 const { discountedPrice } = require('../api/order/services/checkout-pricing');
+const variantIdentity = require('./productVariantIdentity');
 const { resolveItem, assertOwnership, quoteChapteredCourse } = require('./chapterCatalog');
 const stock = require('./stockReservation');
 const shipping = require('./cartShipping');
@@ -21,18 +22,19 @@ function selection(input) {
   }
   const keys = new Set();
   const items = input.items.map((item) => {
+    const externalId = typeof item?.externalId === 'string' ? stock.normalizeExternalId(item.externalId) : '';
     if (!item || !['course', 'course_chapter', 'product'].includes(item.type) ||
-      typeof item.externalId !== 'string' || !item.externalId.trim() || item.externalId.length > 100 ||
+      !externalId || externalId.length > 100 ||
       !Number.isSafeInteger(item.quantity) || item.quantity < 1 ||
       (item.type !== 'product' && item.quantity !== 1)) {
       invalid('هویت، نوع یا تعداد ردیف سبد معتبر نیست.');
     }
-    const key = `${item.type}:${item.externalId}`;
+    const key = `${item.type}:${externalId}`;
     if (keys.has(key)) {
       invalid('قلم سبد تکراری است.');
     }
     keys.add(key);
-    return { externalId: item.externalId, type: item.type, quantity: item.quantity };
+    return { externalId, type: item.type, quantity: item.quantity };
   });
   return items.sort((left, right) => {
     const leftKey = `${left.type}:${left.externalId}`;
@@ -287,6 +289,15 @@ async function quoteInContext(strapi, input, items, buyer, address, options = {}
       }
       basePrice = Number(record.price);
       price = discountedPrice(record);
+      if (record.variantIntegrationId) {
+        const wholeBase = variantIdentity.parseVariantSalePrice(basePrice);
+        const wholePrice = variantIdentity.parseVariantSalePrice(price);
+        if (wholeBase == null || wholePrice == null) {
+          invalid('قیمت پایهٔ قلم معتبر نیست.');
+        }
+        basePrice = wholeBase;
+        price = wholePrice;
+      }
     } else {
       try {
         resolved = await resolveItem(strapi, item.externalId);
@@ -344,7 +355,7 @@ async function quoteInContext(strapi, input, items, buyer, address, options = {}
       : record.title;
     rows.push({
       ...item,
-      parentExternalId: resolved?.parentExternalId || null,
+      parentExternalId: resolved?.parentExternalId || record.parentDocumentId || null,
       title: chapterTitle,
       unitPriceInNoor: basePrice,
       lineTotalInNoor,
@@ -485,6 +496,9 @@ async function assertAvailableInContext(strapi, snapshot) {
       quantity: item.quantity,
     };
     const record = await stock.assertPublished(strapi, line);
+    if ((record.parentDocumentId || null) !== (item.parentExternalId || null)) {
+      stock.lineFailure(line, 'SALE_STOPPED');
+    }
     shipping.requireProductParcelOrConflict(line, record);
   }
 }
