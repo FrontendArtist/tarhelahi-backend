@@ -5,6 +5,7 @@ const path = require('node:path');
 const variantIdentity = require('../../src/services/productVariantIdentity');
 const productBoxTypeMiddleware = require('../../src/services/productBoxTypeMiddleware');
 const physicalCartQuote = require('../../src/services/physicalCartQuote');
+const lifecycles = require('../../src/api/product/content-types/product/lifecycles');
 const stockReservation = require('../../src/services/stockReservation');
 const pendingCheckout = require('../../src/api/order/services/pending-checkout');
 
@@ -17,6 +18,9 @@ describe('Product variants schema, identity, validation, and cart quote', () => 
     const schemaPath = path.join(__dirname, '../../src/components/product/variant.json');
     const schema = JSON.parse(fs.readFileSync(schemaPath, 'utf8'));
     expect(schema.attributes.purchasePrice.private).toBe(true);
+    expect(schema.attributes.purchasePrice.type).toBe('decimal');
+    expect(schema.attributes.price.type).toBe('integer');
+    expect(schema.attributes.price.min).toBe(0);
     expect(schema.attributes.purchasePriceCurrency.private).toBe(true);
     expect(schema.attributes.purchasePriceCurrency.enum).toEqual(['IRR']);
     expect(() =>
@@ -88,6 +92,11 @@ describe('Product variants schema, identity, validation, and cart quote', () => 
 
     await expect(mw({ uid: 'api::product.product', action: 'publish', params: { documentId: 'prod-cheese' } }, next)).resolves.toBe('ok');
     expect(next).toHaveBeenCalledTimes(1);
+
+    draft.variants[0].price = 12.5;
+    await expect(mw({ uid: 'api::product.product', action: 'publish', params: { documentId: 'prod-cheese' } }, next))
+      .rejects.toThrow('قیمت فروش تنوع باید عدد صحیح و نامنفی نور باشد.');
+    draft.variants[0].price = 100;
 
     draft.variants[1].weight = 0;
     await expect(mw({ uid: 'api::product.product', action: 'publish', params: { documentId: 'prod-cheese' } }, next))
@@ -247,6 +256,56 @@ describe('Product variants schema, identity, validation, and cart quote', () => 
         address,
       ),
     ).rejects.toMatchObject({ status: 409, code: 'CART_UNAVAILABLE' });
+
+    cheese.variants[0].price = 12.5;
+    await expect(
+      physicalCartQuote.quote(
+        strapi,
+        { cartId: CART_ID, buyerExternalUserId: 'buyer-1', items: [{ externalId: V1, type: 'product', quantity: 1 }] },
+        [{ externalId: V1, type: 'product', quantity: 1 }],
+        buyer,
+        address,
+      ),
+    ).rejects.toMatchObject({ status: 400, message: 'قیمت پایهٔ قلم معتبر نیست.' });
+  });
+
+  it('rejects decimal variant sale prices on create and update and accepts integer Noor', async () => {
+    expect(() =>
+      variantIdentity.normalizeVariants([{ title: 'اعشاری', price: 12.5, purchasePrice: 1000, weight: 500, stock: 1 }]),
+    ).toThrow('قیمت فروش تنوع باید عدد صحیح و نامنفی نور باشد.');
+
+    const saved = variantIdentity.normalizeVariants([
+      { title: 'صحیح', price: 12, purchasePrice: 1000, weight: 500, stock: 1 },
+    ]);
+    expect(saved[0].price).toBe(12);
+    expect(Number.isInteger(saved[0].price)).toBe(true);
+
+    await expect(lifecycles.beforeCreate({
+      params: {
+        data: {
+          hasVariants: true,
+          shippingOrigin: { id: 1 },
+          variants: [{ title: 'اعشاری', price: 12.5, purchasePrice: 1000 }],
+        },
+      },
+    })).rejects.toThrow('قیمت فروش تنوع باید عدد صحیح و نامنفی نور باشد.');
+
+    await expect(lifecycles.beforeUpdate({
+      params: { data: { variants: [{ title: 'اعشاری', price: '12.5', purchasePrice: 1000 }] } },
+    })).rejects.toThrow('قیمت فروش تنوع باید عدد صحیح و نامنفی نور باشد.');
+
+    const created = {
+      hasVariants: true,
+      shippingOrigin: { id: 1 },
+      variants: [{ title: 'صحیح', price: 12, purchasePrice: 400000 }],
+    };
+    await lifecycles.beforeCreate({ params: { data: created } });
+    expect(created.variants[0].price).toBe(12);
+
+    const updated = { variants: [{ title: 'صحیح', price: '20', purchasePrice: 400000 }] };
+    await lifecycles.beforeUpdate({ params: { data: updated } });
+    expect(updated.variants[0].price).toBe(20);
+    expect(Number.isInteger(updated.variants[0].price)).toBe(true);
   });
 
   it('allows admin create/update with private purchasePrice and preserves publishedAt: null unpublish', async () => {
@@ -488,5 +547,73 @@ describe('Product variants schema, identity, validation, and cart quote', () => 
     };
     expect(pendingCheckout.matchesPendingOrder(orderV1, dataV2, now)).toBe(false);
     expect(pendingCheckout.matchesPendingOrder(orderV1, dataV1Upper, now)).toBe(true);
+  });
+
+  it('preserves existing variant inventory when update payload omits stock', async () => {
+    const physicalStockMiddleware = require('../../src/services/physicalStockMiddleware');
+    const existingDoc = {
+      id: 42,
+      documentId: 'prod-cheese',
+      hasVariants: true,
+      variants: [
+        { id: 10, integrationId: V1, title: '۱ کیلویی', price: 100, purchasePrice: 400000, weight: 1000, stock: 7 },
+      ],
+    };
+    const invUpdates = [];
+    const trx = Object.assign(
+      (table) => ({
+        where(cond) {
+          return {
+            forUpdate: () => ({
+              first: async () => (table === stockReservation.INVENTORY_TABLE && cond.document_id === V1
+                ? { document_id: V1, available_quantity: 7 }
+                : null),
+            }),
+            first: async () => null,
+            update: async (patch) => {
+              invUpdates.push({ table, cond, patch });
+              return 1;
+            },
+          };
+        },
+      }),
+      { raw: async () => {} },
+    );
+    const strapi = {
+      db: {
+        transaction: (cb) => cb({ trx }),
+        metadata: {
+          get(uid) {
+            if (uid === stockReservation.PRODUCT_UID) {
+              return { tableName: 'products', attributes: { documentId: { columnName: 'document_id' }, stock: { columnName: 'stock' } } };
+            }
+            return { tableName: 'components_product_variants', attributes: { integrationId: { columnName: 'integration_id' }, stock: { columnName: 'stock' } } };
+          },
+        },
+        query: () => ({
+          findOne: async () => existingDoc,
+          findMany: async () => [existingDoc],
+        }),
+      },
+    };
+
+    const identityMw = variantIdentity.documentMiddleware(strapi);
+    const stockMw = physicalStockMiddleware.documentMiddleware(strapi);
+    const context = {
+      uid: 'api::product.product',
+      action: 'update',
+      params: {
+        documentId: 'prod-cheese',
+        data: {
+          variants: [{ id: 10, integrationId: V1, title: '۱ کیلویی جدید', price: 150, weight: 1000 }],
+        },
+      },
+    };
+
+    await identityMw(context, () => stockMw(context, async () => ({ documentId: 'prod-cheese' })));
+
+    expect(context.params.data.variants[0].stock).toBe(7);
+    expect(context.params.data.stock).toBe(7);
+    expect(invUpdates.find((u) => u.table === stockReservation.INVENTORY_TABLE)?.patch).toEqual({ available_quantity: 7 });
   });
 });

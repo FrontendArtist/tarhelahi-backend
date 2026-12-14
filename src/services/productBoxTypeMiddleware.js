@@ -2,6 +2,7 @@
 
 const { errors } = require('@strapi/utils');
 const postexBoxes = require('./postexBoxes');
+const variantIdentity = require('./productVariantIdentity');
 
 const PRODUCT_UID = 'api::product.product';
 
@@ -70,7 +71,16 @@ function documentMiddleware(strapi) {
         if (!isPositiveFiniteNumber(variant?.weight)) {
           throw new errors.ValidationError('وزن کالا باید بیشتر از صفر ثبت شود.');
         }
-        if (!isPositiveFiniteNumber(variant?.price)) {
+        const salePrice = variantIdentity.parseVariantSalePrice(variant?.price);
+        if (salePrice == null) {
+          const numeric = Number(variant?.price);
+          throw new errors.ValidationError(
+            Number.isFinite(numeric) && numeric > 0 && !Number.isInteger(numeric)
+              ? variantIdentity.VARIANT_SALE_PRICE_MESSAGE
+              : 'قیمت کالا باید بیشتر از صفر ثبت شود.',
+          );
+        }
+        if (salePrice <= 0) {
           throw new errors.ValidationError('قیمت کالا باید بیشتر از صفر ثبت شود.');
         }
       }

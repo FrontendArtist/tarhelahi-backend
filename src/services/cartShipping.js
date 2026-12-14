@@ -89,7 +89,8 @@ function throwShippingConflict({
 
   const logger = (strapi || ctx.strapi || global.strapi)?.log;
   const level = reason === SHIPPING_CONFIG_ERROR || reason === CARRIER_UNAVAILABLE ? 'error' : 'warn';
-  logger?.[level]?.(payload, '[SHIPPING_CONFLICT]');
+  // Strapi logger (Winston) formats a non-string first argument as "[object Object]".
+  logger?.[level]?.(`[SHIPPING_CONFLICT] ${JSON.stringify(payload)}`);
 
   const error = new Error(BUYER_MESSAGES[reason] || GENERIC_SHIPPING_MESSAGE);
   error.status = 409;

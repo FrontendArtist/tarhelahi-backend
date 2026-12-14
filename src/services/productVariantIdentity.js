@@ -9,8 +9,32 @@ const RESERVATION_TABLE = 'physical_stock_reservations';
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 const VARIANT_IDENTITY_LOCK = 1869767803;
 
+const VARIANT_SALE_PRICE_MESSAGE = 'قیمت فروش تنوع باید عدد صحیح و نامنفی نور باشد.';
+
 function invalid(message) {
   throw new errors.ValidationError(message);
+}
+
+function parseVariantSalePrice(value) {
+  if (typeof value === 'boolean' || value == null) return null;
+  let numeric = value;
+  if (typeof value === 'string') {
+    const trimmed = value.trim();
+    if (!trimmed) return null;
+    numeric = Number(trimmed);
+  } else if (typeof value !== 'number') {
+    return null;
+  }
+  if (!Number.isFinite(numeric) || !Number.isInteger(numeric) || numeric < 0 || !Number.isSafeInteger(numeric)) {
+    return null;
+  }
+  return numeric;
+}
+
+function assertVariantSalePrice(value) {
+  const parsed = parseVariantSalePrice(value);
+  if (parsed == null) invalid(VARIANT_SALE_PRICE_MESSAGE);
+  return parsed;
 }
 
 function conflict(message) {
@@ -66,6 +90,8 @@ function normalizeVariants(variants, existing = [], regenerate = false) {
     }
 
     const matchedExisting = prevById || byUuid.get(integrationId) || null;
+    const hasPrice = Object.prototype.hasOwnProperty.call(variant, 'price') && variant.price !== undefined;
+    const price = assertVariantSalePrice(hasPrice ? variant.price : matchedExisting?.price);
     const hasPurchasePrice = Object.prototype.hasOwnProperty.call(variant, 'purchasePrice') && variant.purchasePrice !== undefined;
     const resolvedPurchasePrice = hasPurchasePrice ? variant.purchasePrice : matchedExisting?.purchasePrice;
 
@@ -84,9 +110,17 @@ function normalizeVariants(variants, existing = [], regenerate = false) {
       invalid('واحد هزینه تأمین فقط IRR مجاز است.');
     }
 
-    const rawStock = variant.stock == null || variant.stock === '' ? 0 : Number(variant.stock);
-    if (!Number.isSafeInteger(rawStock) || rawStock < 0) {
-      invalid('موجودی تنوع کالا معتبر نیست.');
+    const hasStock = Object.prototype.hasOwnProperty.call(variant, 'stock')
+      && variant.stock !== undefined && variant.stock !== null && variant.stock !== '';
+    let resolvedStock;
+    if (hasStock) {
+      const parsedStock = Number(variant.stock);
+      if (!Number.isSafeInteger(parsedStock) || parsedStock < 0) {
+        invalid('موجودی تنوع کالا معتبر نیست.');
+      }
+      resolvedStock = parsedStock;
+    } else if (!matchedExisting || regenerate) {
+      resolvedStock = 0;
     }
 
     const baseVariant = regenerate
@@ -96,16 +130,22 @@ function normalizeVariants(variants, existing = [], regenerate = false) {
       })()
       : variant;
 
-    return {
+    const normalizedVariant = {
       ...baseVariant,
       integrationId,
       title,
+      price,
       purchasePrice: parsedCost,
       purchasePriceCurrency: 'IRR',
-      stock: rawStock,
       isAvailable: variant.isAvailable !== false,
       isDefault: Boolean(variant.isDefault),
     };
+    if (resolvedStock !== undefined) {
+      normalizedVariant.stock = resolvedStock;
+    } else {
+      delete normalizedVariant.stock;
+    }
+    return normalizedVariant;
   });
 
   if (normalized.length > 0) {
@@ -150,11 +190,13 @@ function rollupParentFromVariants(data, normalizedVariants) {
     data.price = Math.min(...pricePool);
   }
 
-  data.stock = normalizedVariants.reduce((sum, v) => {
-    if (v.isAvailable === false) return sum;
-    const qty = Number(v.stock ?? 0);
-    return sum + (Number.isFinite(qty) && qty > 0 ? Math.trunc(qty) : 0);
-  }, 0);
+  if (normalizedVariants.every((v) => v.stock != null)) {
+    data.stock = normalizedVariants.reduce((sum, v) => {
+      if (v.isAvailable === false) return sum;
+      const qty = Number(v.stock ?? 0);
+      return sum + (Number.isFinite(qty) && qty > 0 ? Math.trunc(qty) : 0);
+    }, 0);
+  }
 
   if (referenceVariant && referenceVariant.purchasePrice != null && referenceVariant.purchasePrice !== '') {
     data.purchasePrice = Number(referenceVariant.purchasePrice);
@@ -358,7 +400,10 @@ module.exports = {
   VARIANT_UID,
   UUID,
   VARIANT_IDENTITY_LOCK,
+  VARIANT_SALE_PRICE_MESSAGE,
   hasActiveVariants,
+  parseVariantSalePrice,
+  assertVariantSalePrice,
   normalizeVariants,
   rollupParentFromVariants,
   assertRemovedVariantsDeletable,
