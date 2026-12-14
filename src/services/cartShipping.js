@@ -89,7 +89,7 @@ function throwShippingConflict({
 
   const logger = (strapi || ctx.strapi || global.strapi)?.log;
   const level = reason === SHIPPING_CONFIG_ERROR || reason === CARRIER_UNAVAILABLE ? 'error' : 'warn';
-  logger?.[level]?.(payload, '[SHIPPING_CONFLICT]');
+  logger?.[level]?.(`[SHIPPING_CONFLICT] ${JSON.stringify(payload)}`);
 
   const error = new Error(BUYER_MESSAGES[reason] || GENERIC_SHIPPING_MESSAGE);
   error.status = 409;
@@ -101,6 +101,16 @@ function throwShippingConflict({
 
 function readMode(settings) {
   return shippingCollection.normalizeCostMode(settings?.costMode);
+}
+
+function readPackagingMode(settings) {
+  const text = String(settings?.packagingMode ?? '').trim();
+  return text === 'پستکس' || text.toLowerCase() === 'postex' ? 'postex' : 'manual';
+}
+
+/** Postex packaging applies only when both the carrier quote and the packaging choice are Postex. */
+function effectivePostexPackaging(settings) {
+  return readMode(settings) === MODE_POSTEX && readPackagingMode(settings) === 'postex';
 }
 
 function physicalSubtotal(items) {
@@ -288,16 +298,22 @@ function readPackagingAmount(settings) {
   });
 }
 
-/** حالت، نرخ، آستانه، مبلغ ثابت و هزینهٔ بسته‌بندی غیرصفر؛ نرخ یا بسته‌بندی نامعتبر همان تعارض محاسبه را می‌دهد. */
+/**
+ * Cost mode, rate, threshold, fixed amount, and the effective packaging choice.
+ * A nonzero manual fee is included only while Postex packaging is off.
+ * Invalid rate or manual packaging raises the same calculation conflict.
+ */
 function shippingStamp(settings) {
   assertThreshold(settings?.freeShippingThresholdInNoor);
-  const packagingAmount = readPackagingAmount(settings);
+  const requestPostexPackaging = effectivePostexPackaging(settings);
+  const packagingAmount = requestPostexPackaging ? 0 : readPackagingAmount(settings);
   return {
     costMode: readMode(settings),
     rate: shippingRate(settings),
     threshold: wholeOrNull(settings?.freeShippingThresholdInNoor),
     fixedAmount: wholeOrNull(settings?.fixedAmountInNoor),
     ...(packagingAmount > 0 ? { packagingAmount } : {}),
+    ...(requestPostexPackaging ? { requestPostexPackaging: true } : {}),
   };
 }
 
@@ -340,13 +356,14 @@ async function calculateFixed(settings, subtotal, physicalItems) {
   }
   const parcelQuotes = attachDeclaredValues(physicalItems, rate);
   if (threshold != null && subtotal >= Number(threshold)) {
-    return {
+    return shippingResult({
       shippingAmountInNoor: 0,
       packagingAmountInNoor: 0,
       estimatedCarrierCostIrr: null,
       shippingRuleLabel: 'ارسال رایگان',
       parcelQuotes,
-    };
+      requestPostexPackaging: false,
+    });
   }
   const totalAmount = Number(fixedAmount) + packagingAmount;
   if (!Number.isSafeInteger(totalAmount) || totalAmount < 0) {
@@ -355,13 +372,14 @@ async function calculateFixed(settings, subtotal, physicalItems) {
       diagnostic: 'مبلغ ارسال معتبر نیست.',
     });
   }
-  return {
+  return shippingResult({
     shippingAmountInNoor: totalAmount,
     packagingAmountInNoor: packagingAmount,
     estimatedCarrierCostIrr: null,
     shippingRuleLabel: 'ارسال ثابت داخلی',
     parcelQuotes,
-  };
+    requestPostexPackaging: false,
+  });
 }
 
 function attachDeclaredValues(physicalItems, rate) {
@@ -511,6 +529,7 @@ function withCollectionType(overrides, settings) {
     serviceType: shippingCollection.normalizeServiceType(
       settings?.serviceType ?? overrides?.serviceType,
     ),
+    requestPackaging: effectivePostexPackaging(settings),
   };
 }
 
@@ -535,22 +554,42 @@ async function postexTotalIrrInContext(strapi, physicalItems, addressSnapshot, o
   return quoted.totalIrr;
 }
 
+function shippingResult({
+  shippingAmountInNoor,
+  packagingAmountInNoor,
+  estimatedCarrierCostIrr,
+  shippingRuleLabel,
+  parcelQuotes,
+  requestPostexPackaging,
+}) {
+  return {
+    shippingAmountInNoor,
+    packagingAmountInNoor,
+    estimatedCarrierCostIrr,
+    shippingRuleLabel,
+    parcelQuotes,
+    requestPostexPackaging: requestPostexPackaging === true,
+  };
+}
+
 async function calculatePostex(strapi, settings, subtotal, addressSnapshot, physicalItems, overrides = {}) {
   const threshold = settings?.freeShippingThresholdInNoor;
   assertThreshold(threshold);
 
   const rate = shippingRate(settings);
-  const packagingAmount = readPackagingAmount(settings);
+  const requestPostexPackaging = effectivePostexPackaging(settings);
+  const packagingAmount = requestPostexPackaging ? 0 : readPackagingAmount(settings);
   const parcel = cartParcel(physicalItems, rate);
 
   if (threshold != null && subtotal >= Number(threshold)) {
-    return {
+    return shippingResult({
       shippingAmountInNoor: 0,
       packagingAmountInNoor: 0,
       estimatedCarrierCostIrr: null,
       shippingRuleLabel: 'ارسال رایگان',
       parcelQuotes: attachDeclaredValues(physicalItems, rate),
-    };
+      requestPostexPackaging,
+    });
   }
 
   assertParcelValueCap(parcel.totalValueIrr);
@@ -575,13 +614,14 @@ async function calculatePostex(strapi, settings, subtotal, addressSnapshot, phys
     });
   }
 
-  return {
+  return shippingResult({
     shippingAmountInNoor: amount,
     packagingAmountInNoor: packagingAmount,
     estimatedCarrierCostIrr: totalIrr,
     shippingRuleLabel: 'برآورد پستکس',
     parcelQuotes: attachDeclaredValues(physicalItems, rate),
-  };
+    requestPostexPackaging,
+  });
 }
 
 async function calculate(strapi, items, addressSnapshot, overrides = {}) {
@@ -598,13 +638,14 @@ async function calculate(strapi, items, addressSnapshot, overrides = {}) {
 
 async function calculateInContext(strapi, physicalItems, addressSnapshot, overrides) {
   if (physicalItems.length === 0) {
-    return {
+    return shippingResult({
       shippingAmountInNoor: 0,
       packagingAmountInNoor: 0,
       estimatedCarrierCostIrr: null,
       shippingRuleLabel: 'بدون ارسال',
       parcelQuotes: [],
-    };
+      requestPostexPackaging: false,
+    });
   }
   if (!addressSnapshot) {
     throwShippingConflict({
@@ -629,6 +670,7 @@ module.exports = {
   readParcelFactors,
   requireProductParcelOrConflict,
   readMode,
+  effectivePostexPackaging,
   shippingStamp,
   postexTotalIrr,
   bindContext,

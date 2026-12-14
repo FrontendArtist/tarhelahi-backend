@@ -1,6 +1,10 @@
 'use strict';
 
-const { applyLabels } = require('../../src/services/shippingCmLabels');
+const {
+  LABEL_PATCHES,
+  FIELD_DESCRIPTIONS,
+  applyLabels,
+} = require('../../src/services/shippingCmLabels');
 
 describe('shippingCmLabels', () => {
   it('sets persian edit/list labels without dropping other metadata', () => {
@@ -50,6 +54,30 @@ describe('shippingCmLabels', () => {
       editable: false,
       label: 'نرخ ریال به نور برای ارسال',
       description: 'تنها به صورت نمایشی از دیتابیس بای‌مانی خوانده می‌شود.',
+    });
+  });
+
+  it('sets persian labels and unit descriptions for product fields', () => {
+    const { changed, metadatas } = applyLabels(
+      {
+        title: { edit: { label: 'title' }, list: { label: 'title' } },
+        purchasePrice: { edit: { label: 'purchasePrice' }, list: { label: 'purchasePrice' } },
+        weight: { edit: { label: 'weight' }, list: { label: 'weight' } },
+      },
+      LABEL_PATCHES['api::product.product'],
+      [],
+      FIELD_DESCRIPTIONS['api::product.product'],
+    );
+
+    expect(changed).toBe(true);
+    expect(metadatas.title.edit.label).toBe('عنوان محصول');
+    expect(metadatas.purchasePrice.edit).toEqual({
+      label: 'قیمت خرید (ریال)',
+      description: 'هزینهٔ تأمین/خرید محصول به ریال (IRR) وارد شود.',
+    });
+    expect(metadatas.weight.edit).toEqual({
+      label: 'وزن (گرم)',
+      description: 'وزن واحد محصول به گرم وارد شود (برای محاسبهٔ هزینهٔ ارسال استفاده می‌شود).',
     });
   });
 });

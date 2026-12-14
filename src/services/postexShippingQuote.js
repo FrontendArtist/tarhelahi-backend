@@ -270,7 +270,7 @@ async function quoteTotalCostIrr(input, overrides = {}) {
     ],
     value_added_service: {
       request_label: false,
-      request_packaging: false,
+      request_packaging: overrides.requestPackaging === true,
       request_sms_notification: false,
     },
   };

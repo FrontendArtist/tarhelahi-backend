@@ -178,8 +178,68 @@ describe('physical prepare shipping quote outside the lock (S1-02)', () => {
 
     expect(prepared.shippingAmountInNoor).toBe(40);
     expect(prepared.shippingRuleLabel).toBe('ارسال ثابت داخلی');
+    expect(prepared.requestPostexPackaging).toBe(false);
     expect(carts).toHaveLength(1);
     expect(global.fetch).not.toHaveBeenCalled();
     expect(stock.reserve).toHaveBeenCalledTimes(1);
+  });
+
+  it('returns requestPostexPackaging from preview and prepare without the manual fee', async () => {
+    const record = product();
+    const { strapi } = strapiFor(record, {
+      costMode: 'postex',
+      packagingMode: 'postex',
+      packagingAmountInNoor: 12,
+      rialPerNoorForShipping: 10000,
+    });
+    global.fetch = jest.fn(async () => ({
+      ok: true,
+      text: async () => JSON.stringify({ total_cost: 250000 }),
+    }));
+
+    const previewed = await service.preview(strapi, input());
+    const prepared = await service.prepare(strapi, input());
+
+    expect(previewed).toMatchObject({
+      packagingAmountInNoor: 0,
+      requestPostexPackaging: true,
+    });
+    expect(prepared).toMatchObject({
+      packagingAmountInNoor: 0,
+      requestPostexPackaging: true,
+    });
+    expect(global.fetch.mock.calls.map((call) => JSON.parse(call[1].body).value_added_service.request_packaging))
+      .toEqual([true, true]);
+  });
+
+  it('invalidates an open cart when effective Postex packaging flips', async () => {
+    const record = product();
+    const settings = {
+      costMode: 'postex',
+      packagingMode: 'manual',
+      packagingAmountInNoor: 12,
+      rialPerNoorForShipping: 10000,
+    };
+    const { strapi, carts } = strapiFor(record, settings);
+    global.fetch = jest.fn(async () => ({
+      ok: true,
+      text: async () => JSON.stringify({ total_cost: 250000 }),
+    }));
+
+    const first = await service.prepare(strapi, input());
+    expect(first).toMatchObject({
+      shippingAmountInNoor: 37,
+      packagingAmountInNoor: 12,
+      requestPostexPackaging: false,
+    });
+
+    settings.packagingMode = 'postex';
+    await expect(service.prepare(strapi, input())).rejects.toMatchObject({
+      status: 409,
+      code: 'CART_CONFLICT',
+    });
+    expect(carts).toHaveLength(1);
+    expect(carts[0].snapshot.requestPostexPackaging).toBe(false);
+    expect(carts[0].snapshot.packagingAmountInNoor).toBe(12);
   });
 });

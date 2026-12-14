@@ -1914,6 +1914,10 @@ export interface ApiShippingSettingShippingSetting
         number
       > &
       Schema.Attribute.DefaultTo<'0'>;
+    packagingMode: Schema.Attribute.Enumeration<
+      ['\u062F\u0633\u062A\u06CC', '\u067E\u0633\u062A\u06A9\u0633']
+    > &
+      Schema.Attribute.DefaultTo<'\u062F\u0633\u062A\u06CC'>;
     publishedAt: Schema.Attribute.DateTime;
     rialPerNoorForShipping: Schema.Attribute.BigInteger &
       Schema.Attribute.Required &

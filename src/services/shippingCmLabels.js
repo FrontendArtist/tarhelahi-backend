@@ -9,9 +9,10 @@ const LABEL_PATCHES = {
   'api::shipping-setting.shipping-setting': {
     costMode: 'حالت هزینه ارسال',
     collectionType: 'روش جمع‌آوری',
-    courierCode: 'کوریر پیش‌فرض',
-    serviceType: 'سرویس پیش‌فرض',
+    courierCode: 'شرکت پستی',
+    serviceType: 'نوع سرویس ارسال',
     fixedAmountInNoor: 'مبلغ ثابت ارسال (نور)',
+    packagingMode: 'حالت بسته‌بندی',
     packagingAmountInNoor: 'هزینه بسته‌بندی (نور)',
     freeShippingThresholdInNoor: 'آستانهٔ ارسال رایگان (نور)',
     rialPerNoorForShipping: 'نرخ ریال به نور برای ارسال',
@@ -22,7 +23,26 @@ const LABEL_PATCHES = {
     city: 'شهر مبدأ',
   },
   'api::product.product': {
+    title: 'عنوان محصول',
+    slug: 'نامک (Slug)',
+    shortDescription: 'توضیح کوتاه',
+    description: 'توضیحات کامل',
+    specifications: 'مشخصات فنی',
+    price: 'قیمت فروش (نور)',
+    purchasePrice: 'قیمت خرید (ریال)',
+    purchasePriceCurrency: 'واحد قیمت خرید',
+    discountPercent: 'درصد تخفیف (%)',
+    discountUntil: 'تخفیف تا تاریخ',
+    stock: 'موجودی انبار',
+    isAvailable: 'موجود برای فروش',
+    weight: 'وزن (گرم)',
+    boxTypeId: 'نوع بسته‌بندی',
+    isFragile: 'شکستنی',
+    images: 'تصاویر و رسانه',
     shippingOrigin: 'مبدأ ارسال',
+    categories: 'دسته‌بندی‌ها',
+    tags: 'برچسب‌ها',
+    comments: 'نظرات',
   },
   'api::address.address': {
     cityLink: 'شهر',
@@ -47,11 +67,16 @@ const READONLY_FIELDS = {
 };
 
 const FIELD_DESCRIPTIONS = {
+  'api::product.product': {
+    purchasePrice: 'هزینهٔ تأمین/خرید محصول به ریال (IRR) وارد شود.',
+    weight: 'وزن واحد محصول به گرم وارد شود (برای محاسبهٔ هزینهٔ ارسال استفاده می‌شود).',
+  },
   'api::shipping-setting.shipping-setting': {
     rialPerNoorForShipping: 'تنها به صورت نمایشی از دیتابیس بای‌مانی خوانده می‌شود.',
+    packagingMode: 'دستی یعنی هزینهٔ همین فرم. پستکس بسته‌بندی را به پستکس می‌سپارد؛ در آن حالت فیلد هزینهٔ دستی غیرفعال است و مبلغ ذخیره‌شده پاک نمی‌شود.',
     collectionType: 'پیش‌فرض «تحویل توسط خودمان». استعلام و ساخت مرسوله همین مقدار را می‌خوانند. تحویل در دفتر پستی تا ثبت شناسهٔ دفتر قابل استفاده نیست و ساخت مرسوله را رد می‌کند.',
-    courierCode: 'پیش‌فرض «شرکت ملی پست». استعلام و ساخت مرسوله همین مقدار را می‌خوانند.',
-    serviceType: 'پیش‌فرض «پست پیشتاز». استعلام و ساخت مرسوله همین مقدار را می‌خوانند.',
+    courierCode: 'پیش‌فرض «شرکت ملی پست». باید با «نوع سرویس ارسال» هماهنگ باشد (مثلاً برای چاپار، نوع سرویس هم باید چاپار باشد).',
+    serviceType: 'پیش‌فرض «پست پیشتاز». باید متناسب با «شرکت پستی» انتخاب‌شده باشد (مثلاً برای چاپار: «چاپار»، برای شرکت ملی پست: «پست پیشتاز»).',
   },
 };
 

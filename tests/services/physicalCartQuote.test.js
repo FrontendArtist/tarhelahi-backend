@@ -1,6 +1,6 @@
 'use strict';
 
-const { addressOf, assertAvailable, quote } = require('../../src/services/physicalCartQuote');
+const { addressOf, assertAvailable, fingerprint, quote } = require('../../src/services/physicalCartQuote');
 const postexQuote = require('../../src/services/postexShippingQuote');
 const { GENERIC_SHIPPING_MESSAGE, SHIPPING_CONFIG_ERROR } = require('../../src/services/cartShipping');
 
@@ -278,6 +278,35 @@ describe('physical cart quote origin (SHIP-FIX-3)', () => {
         reason: 'MISSING_BOX',
       },
     });
+  });
+
+  it('changes the cart fingerprint when effective Postex packaging flips', async () => {
+    const item = catalogProduct('prod-mashhad', mashhadOrigin());
+    const person = buyer();
+    const items = [{ type: 'product', externalId: 'prod-mashhad', quantity: 1 }];
+    const address = addressOf(person, items, false);
+    const cartInput = { buyerExternalUserId: person.documentId };
+    const base = { packagingAmountInNoor: 12, rialPerNoorForShipping: 10000 };
+    const stampOf = (settings) => fingerprint(strapiFor([item], settings), cartInput, items, address);
+
+    const manual = await stampOf({ ...base, costMode: 'postex', packagingMode: 'manual' });
+    const postex = await stampOf({ ...base, costMode: 'postex', packagingMode: 'postex' });
+    const fixedPostex = await stampOf({
+      ...base,
+      costMode: 'fixed',
+      packagingMode: 'postex',
+      fixedAmountInNoor: 40,
+    });
+    const fixedManual = await stampOf({
+      ...base,
+      costMode: 'fixed',
+      packagingMode: 'manual',
+      fixedAmountInNoor: 40,
+    });
+
+    expect(postex).not.toBe(manual);
+    expect(fixedPostex).toBe(fixedManual);
+    expect(fixedPostex).not.toBe(postex);
   });
 
   it('conflicts when physical products use different origins', async () => {

@@ -23,11 +23,17 @@ function settingsQuery(settings, cities = []) {
   };
 }
 
+function parseShippingLog(call) {
+  const message = call?.[0];
+  expect(typeof message).toBe('string');
+  expect(message.startsWith('[SHIPPING_CONFLICT] ')).toBe(true);
+  return JSON.parse(message.slice('[SHIPPING_CONFLICT] '.length));
+}
+
 function expectShippingLog(strapi, level, fields) {
-  expect(strapi.log[level]).toHaveBeenCalledWith(
-    expect.objectContaining(fields),
-    '[SHIPPING_CONFLICT]',
-  );
+  expect(strapi.log[level]).toHaveBeenCalled();
+  const lastCall = strapi.log[level].mock.calls[strapi.log[level].mock.calls.length - 1];
+  expect(parseShippingLog(lastCall)).toEqual(expect.objectContaining(fields));
   expect(strapi.log[level === 'error' ? 'warn' : 'error']).not.toHaveBeenCalled();
 }
 
@@ -60,6 +66,7 @@ describe('cartShipping (SHIP-BOX-TYPE)', () => {
       estimatedCarrierCostIrr: null,
       shippingRuleLabel: 'بدون ارسال',
       parcelQuotes: [],
+      requestPostexPackaging: false,
     });
   });
 
@@ -90,17 +97,16 @@ describe('cartShipping (SHIP-BOX-TYPE)', () => {
       reason: 'SHIPPING_CONFIG_ERROR',
       message: GENERIC,
     });
-    expect(strapi.log.error).toHaveBeenCalledWith(
-      expect.objectContaining({
-        reason: 'SHIPPING_CONFIG_ERROR',
-        productIds: ['p-30-1'],
-        itemIds: ['p-30-1'],
-        originId: null,
-        diagnostic: 'نرخ ریال به نور برای ارسال تنظیم نشده است.',
-      }),
-      '[SHIPPING_CONFLICT]',
-    );
-    expect(strapi.log.error.mock.calls[0][0].diagnostic).toMatch(/نرخ/);
+    expect(strapi.log.error).toHaveBeenCalled();
+    const firstLog = parseShippingLog(strapi.log.error.mock.calls[0]);
+    expect(firstLog).toEqual(expect.objectContaining({
+      reason: 'SHIPPING_CONFIG_ERROR',
+      productIds: ['p-30-1'],
+      itemIds: ['p-30-1'],
+      originId: null,
+      diagnostic: 'نرخ ریال به نور برای ارسال تنظیم نشده است.',
+    }));
+    expect(firstLog.diagnostic).toMatch(/نرخ/);
     const error = await cartShipping.calculate(strapi, [product(30)], { city: 'تهران' }).catch((caught) => caught);
     expect(error.message).not.toMatch(LEAK);
   });
@@ -653,20 +659,18 @@ describe('cartShipping (SHIP-BOX-TYPE)', () => {
         reason: 'SHIPPING_CONFIG_ERROR',
         message: GENERIC,
       }));
-      expect(strapi.log.error).toHaveBeenCalledWith(
-        expect.objectContaining({
-          reason: 'SHIPPING_CONFIG_ERROR',
-          diagnostic: 'هزینهٔ بسته‌بندی معتبر نیست.',
-        }),
-        '[SHIPPING_CONFLICT]',
-      );
+      expect(strapi.log.error).toHaveBeenCalled();
+      expect(parseShippingLog(strapi.log.error.mock.calls[0])).toEqual(expect.objectContaining({
+        reason: 'SHIPPING_CONFIG_ERROR',
+        diagnostic: 'هزینهٔ بسته‌بندی معتبر نیست.',
+      }));
       expect(() => cartShipping.shippingStamp({
         costMode: 'fixed',
         fixedAmountInNoor: 40,
         rialPerNoorForShipping: 10000,
         freeShippingThresholdInNoor: -5,
       })).toThrow(expect.objectContaining({ message: GENERIC, reason: 'SHIPPING_CONFIG_ERROR' }));
-      const leaked = strapi.log.error.mock.calls.map((call) => call[0].diagnostic).join(' ');
+      const leaked = strapi.log.error.mock.calls.map((call) => parseShippingLog(call).diagnostic).join(' ');
       expect(leaked).toMatch(/بسته‌بندی/);
       expect(leaked).toMatch(/آستانه/);
     } finally {
@@ -734,6 +738,171 @@ describe('cartShipping (SHIP-BOX-TYPE)', () => {
       );
       expect(result).toMatchObject({ shippingAmountInNoor: 37, shippingRuleLabel: 'برآورد پستکس' });
       expect(result.parcelQuotes[0].declaredValueIrr).toBe(300000);
+    });
+  });
+
+  describe('packagingMode', () => {
+    const address = { city: 'مشهد', province: 'خراسان رضوی', cityDocumentId: 'city-mashhad' };
+    const cities = [{ documentId: 'city-mashhad', externalId: 200 }];
+
+    function quoteFetch() {
+      return jest.fn(async () => ({
+        ok: true,
+        text: async () => JSON.stringify({ total_cost: 250_000 }),
+      }));
+    }
+
+    function postexSettings(extra = {}) {
+      return {
+        costMode: 'postex',
+        packagingAmountInNoor: '12',
+        rialPerNoorForShipping: 10000,
+        ...extra,
+      };
+    }
+
+    it('asks Postex to package and ignores the stored manual fee', async () => {
+      process.env.POSTEX_API_KEY = 'test-key';
+      const fetchImpl = quoteFetch();
+      const strapi = settingsQuery(postexSettings({ packagingMode: 'پستکس' }), cities);
+
+      const result = await cartShipping.calculate(
+        strapi,
+        [product(30)],
+        address,
+        { fetchImpl, fromCityId: 573 },
+      );
+
+      const body = JSON.parse(fetchImpl.mock.calls[0][1].body);
+      expect(body.value_added_service.request_packaging).toBe(true);
+      expect(result).toMatchObject({
+        shippingAmountInNoor: 25,
+        packagingAmountInNoor: 0,
+        requestPostexPackaging: true,
+        shippingRuleLabel: 'برآورد پستکس',
+      });
+      expect(cartShipping.effectivePostexPackaging(postexSettings({ packagingMode: 'postex' }))).toBe(true);
+      expect(cartShipping.effectivePostexPackaging(postexSettings({ packagingMode: 'پستکس' }))).toBe(true);
+    });
+
+    it.each([
+      ['manual', 'manual'],
+      ['persian manual', 'دستی'],
+      ['missing', undefined],
+      ['invalid', 'warehouse'],
+    ])('keeps the manual fee when packagingMode is %s', async (_label, packagingMode) => {
+      process.env.POSTEX_API_KEY = 'test-key';
+      const fetchImpl = quoteFetch();
+      const settings = postexSettings();
+      if (packagingMode !== undefined) {
+        settings.packagingMode = packagingMode;
+      }
+      const strapi = settingsQuery(settings, cities);
+
+      const result = await cartShipping.calculate(
+        strapi,
+        [product(30)],
+        address,
+        { fetchImpl, fromCityId: 573 },
+      );
+
+      const body = JSON.parse(fetchImpl.mock.calls[0][1].body);
+      expect(body.value_added_service.request_packaging).toBe(false);
+      expect(result).toMatchObject({
+        shippingAmountInNoor: 37,
+        packagingAmountInNoor: 12,
+        requestPostexPackaging: false,
+      });
+      expect(cartShipping.effectivePostexPackaging(settings)).toBe(false);
+    });
+
+    it('forces manual packaging when cost mode is fixed even if packagingMode is postex', async () => {
+      const fetchImpl = jest.fn(() => {
+        throw new Error('postex should not be called');
+      });
+      const settings = {
+        costMode: 'fixed',
+        packagingMode: 'postex',
+        fixedAmountInNoor: 40,
+        packagingAmountInNoor: '15',
+        rialPerNoorForShipping: 10000,
+      };
+      const strapi = settingsQuery(settings);
+
+      const result = await cartShipping.calculate(
+        strapi,
+        [product(30)],
+        { city: 'تهران' },
+        { fetchImpl },
+      );
+
+      expect(fetchImpl).not.toHaveBeenCalled();
+      expect(cartShipping.effectivePostexPackaging(settings)).toBe(false);
+      expect(result).toMatchObject({
+        shippingAmountInNoor: 55,
+        packagingAmountInNoor: 15,
+        requestPostexPackaging: false,
+        shippingRuleLabel: 'ارسال ثابت داخلی',
+      });
+    });
+
+    it('keeps requestPostexPackaging on a free Postex shipment without quoting', async () => {
+      process.env.POSTEX_API_KEY = 'test-key';
+      const fetchImpl = quoteFetch();
+      const settings = postexSettings({
+        packagingMode: 'postex',
+        freeShippingThresholdInNoor: 100,
+      });
+      const strapi = settingsQuery(settings);
+
+      const result = await cartShipping.calculate(
+        strapi,
+        [product(120)],
+        { city: 'تهران' },
+        { fetchImpl, fromCityId: 573 },
+      );
+
+      expect(fetchImpl).not.toHaveBeenCalled();
+      expect(result).toMatchObject({
+        shippingAmountInNoor: 0,
+        packagingAmountInNoor: 0,
+        requestPostexPackaging: true,
+        shippingRuleLabel: 'ارسال رایگان',
+      });
+    });
+
+    it('changes the shipping-settings fingerprint only when effective Postex packaging flips', () => {
+      const shared = {
+        costMode: 'postex',
+        packagingAmountInNoor: 12,
+        rialPerNoorForShipping: 10000,
+        freeShippingThresholdInNoor: 100,
+      };
+      const manualStamp = cartShipping.shippingStamp({ ...shared, packagingMode: 'manual' });
+      const postexStamp = cartShipping.shippingStamp({ ...shared, packagingMode: 'postex' });
+      const missingStamp = cartShipping.shippingStamp(shared);
+      const fixedPostexStamp = cartShipping.shippingStamp({
+        ...shared,
+        costMode: 'fixed',
+        packagingMode: 'postex',
+        fixedAmountInNoor: 40,
+      });
+      const fixedManualStamp = cartShipping.shippingStamp({
+        ...shared,
+        costMode: 'fixed',
+        packagingMode: 'manual',
+        fixedAmountInNoor: 40,
+      });
+
+      expect(manualStamp).toEqual(missingStamp);
+      expect(manualStamp.packagingAmount).toBe(12);
+      expect(manualStamp.requestPostexPackaging).toBeUndefined();
+      expect(postexStamp).not.toEqual(manualStamp);
+      expect(postexStamp).toMatchObject({ requestPostexPackaging: true });
+      expect(postexStamp.packagingAmount).toBeUndefined();
+      expect(fixedPostexStamp).toEqual(fixedManualStamp);
+      expect(fixedPostexStamp.requestPostexPackaging).toBeUndefined();
+      expect(fixedPostexStamp.packagingAmount).toBe(12);
     });
   });
 });

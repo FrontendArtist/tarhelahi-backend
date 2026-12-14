@@ -56,7 +56,25 @@
       "default": "پست پیشتاز"
     },
     "fixedAmountInNoor": { "type": "biginteger", "min": 0, "default": "170000" },
-    "packagingAmountInNoor": { "type": "biginteger", "min": 0, "default": "0" },
+    "packagingMode": {
+      "type": "enumeration",
+      "enum": ["دستی", "پستکس"],
+      "default": "دستی",
+      "required": false
+    },
+    "packagingAmountInNoor": {
+      "type": "biginteger",
+      "min": 0,
+      "default": "0",
+      "conditions": {
+        "visible": {
+          "and": [
+            { "!=": [{ "var": "packagingMode" }, "پستکس"] },
+            { "!=": [{ "var": "packagingMode" }, "postex"] }
+          ]
+        }
+      }
+    },
     "freeShippingThresholdInNoor": { "type": "biginteger", "min": 0 },
     "rialPerNoorForShipping": {
       "type": "biginteger",
