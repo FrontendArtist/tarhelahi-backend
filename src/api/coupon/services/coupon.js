@@ -198,12 +198,13 @@ module.exports = createCoreService('api::coupon.coupon', ({ strapi }) => ({
     }
 
     // ۶. بررسی حداقل مبلغ سفارش (به واحد نور)
+    const minOrderAmount = Number(coupon.minOrderAmount);
     if (
-      typeof coupon.minOrderAmount === 'number' &&
-      coupon.minOrderAmount > 0 &&
-      calculatedCartTotal < coupon.minOrderAmount
+      Number.isFinite(minOrderAmount) &&
+      minOrderAmount > 0 &&
+      calculatedCartTotal < minOrderAmount
     ) {
-      const formattedMin = new Intl.NumberFormat('fa-IR').format(coupon.minOrderAmount);
+      const formattedMin = new Intl.NumberFormat('fa-IR').format(minOrderAmount);
       return {
         valid: false,
         message: `حداقل مبلغ سفارش برای استفاده از این کد تخفیف ${formattedMin} نور می‌باشد.`,

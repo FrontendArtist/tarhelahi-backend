@@ -69,7 +69,7 @@ describe('Coupon Calculation - Cart and Restricted Rounding in Noor', () => {
     expect(result.originalTotalPrice).toBe(68);
   });
 
-  it('should format minOrderAmount error message with "نور" instead of "تومان"', async () => {
+  it.each([100, '100', 40.5, '40.50'])('rejects totals below %p with a Noor message', async (minOrderAmount) => {
     const mockCoupon = {
       documentId: 'cpn-doc-2',
       code: 'HIGHMIN',
@@ -77,7 +77,7 @@ describe('Coupon Calculation - Cart and Restricted Rounding in Noor', () => {
       discountType: 'percentage',
       discountValue: 10,
       appliesToAllCourses: true,
-      minOrderAmount: 100, // Requires 100 Noor
+      minOrderAmount,
       startDate: null,
       expiresAt: null,
     };
@@ -90,5 +90,15 @@ describe('Coupon Calculation - Cart and Restricted Rounding in Noor', () => {
     expect(result.valid).toBe(false);
     expect(result.message).toContain('نور');
     expect(result.message).not.toContain('تومان');
+  });
+
+  it.each([40, '40', null, '', 0, '0', 'invalid'])('allows a met or absent minimum %p and caps fixed discounts', async (minOrderAmount) => {
+    mockStrapi.mockFindMany.mockResolvedValueOnce([{
+      documentId: 'cpn-fixed', code: 'FIXED', isActive: true,
+      discountType: 'fixed', discountValue: 500, appliesToAllCourses: true, minOrderAmount,
+    }]);
+    const items = [{ id: 'course', price: 40, quantity: 1, type: 'course' }];
+    const result = await couponService.validateAndCalculate('FIXED', items, 40);
+    expect(result).toMatchObject({ valid: true, discountAmount: 40, finalTotalPrice: 0 });
   });
 });
