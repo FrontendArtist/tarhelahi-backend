@@ -30,6 +30,8 @@ const REQUIRED_ADMIN_ACTIONS = [
   'api::order.order.revenueStats',
   'api::order.order.syncExcel',
   'api::order.order.bulkSettle',
+  'api::shipping-origin.shipping-origin.find',
+  'api::shipping-origin.shipping-origin.findOne',
 ];
 
 /**

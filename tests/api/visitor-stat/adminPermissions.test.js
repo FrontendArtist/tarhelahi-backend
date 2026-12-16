@@ -42,6 +42,8 @@ describe('Bootstrap admin custom route permissions', () => {
       data: { action: 'api::visitor-stat.visitor-stat.stats', role: 3 },
     });
     expect(REQUIRED_ADMIN_ACTIONS).toContain('api::visitor-stat.visitor-stat.stats');
+    expect(REQUIRED_ADMIN_ACTIONS).toContain('api::shipping-origin.shipping-origin.find');
+    expect(REQUIRED_ADMIN_ACTIONS).toContain('api::shipping-origin.shipping-origin.findOne');
   });
 
   it('is idempotent when all admin permissions already exist', async () => {
