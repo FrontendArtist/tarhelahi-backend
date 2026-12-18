@@ -1,19 +1,9 @@
 'use strict';
 
 const {
-<<<<<<< HEAD
   LABEL_PATCHES,
   FIELD_DESCRIPTIONS,
   applyLabels,
-=======
-  applyLabels,
-  applyLayouts,
-  applyHiddenFields,
-  LAYOUT_PATCHES,
-  HIDDEN_FIELDS,
-  COMPONENT_LAYOUT_PATCHES,
-  COMPONENT_HIDDEN_FIELDS,
->>>>>>> feat/product-variants
 } = require('../../src/services/shippingCmLabels');
 
 describe('shippingCmLabels', () => {
@@ -67,7 +57,6 @@ describe('shippingCmLabels', () => {
     });
   });
 
-<<<<<<< HEAD
   it('sets persian labels and unit descriptions for product fields', () => {
     const { changed, metadatas } = applyLabels(
       {
@@ -90,96 +79,5 @@ describe('shippingCmLabels', () => {
       label: 'وزن (گرم)',
       description: 'وزن واحد محصول به گرم وارد شود (برای محاسبهٔ هزینهٔ ارسال استفاده می‌شود).',
     });
-=======
-  it('organizes api::product.product edit/list layouts, hides purchasePriceCurrency, and preserves unknown fields', () => {
-    const metadatas = {
-      title: {},
-      slug: {},
-      isAvailable: {},
-      hasVariants: {},
-      variantOptionLabel: {},
-      variants: {},
-      price: {},
-      purchasePrice: {},
-      purchasePriceCurrency: {},
-      stock: {},
-      discountPercent: {},
-      discountUntil: {},
-      shippingOrigin: {},
-      boxTypeId: {},
-      weight: {},
-      isFragile: {},
-      images: {},
-      shortDescription: {},
-      description: {},
-      specifications: {},
-      categories: {},
-      tags: {},
-      comments: {},
-      customFutureField: {},
-    };
-
-    const hiddenRes = applyHiddenFields(
-      { metadatas, layouts: { edit: [[{ name: 'customFutureField', size: 6 }, { name: 'purchasePriceCurrency', size: 6 }]], list: [] } },
-      HIDDEN_FIELDS['api::product.product'],
-      null,
-    );
-    expect(hiddenRes.conf.metadatas.purchasePriceCurrency.edit.visible).toBe(false);
-
-    const layoutRes = applyLayouts(
-      hiddenRes.conf.layouts,
-      LAYOUT_PATCHES['api::product.product'],
-      hiddenRes.conf.metadatas,
-      HIDDEN_FIELDS['api::product.product'],
-    );
-    expect(layoutRes.changed).toBe(true);
-    expect(layoutRes.layouts.edit[0]).toEqual([{ name: 'title', size: 6 }, { name: 'slug', size: 6 }]);
-    expect(layoutRes.layouts.edit[1]).toEqual([
-      { name: 'isAvailable', size: 4 },
-      { name: 'hasVariants', size: 4 },
-      { name: 'variantOptionLabel', size: 4 },
-    ]);
-    expect(layoutRes.layouts.edit[2]).toEqual([{ name: 'variants', size: 12 }]);
-    expect(layoutRes.layouts.edit[layoutRes.layouts.edit.length - 1]).toEqual([{ name: 'customFutureField', size: 6 }]);
-    expect(layoutRes.layouts.list).toEqual(['title', 'price', 'stock', 'isAvailable', 'hasVariants']);
-
-    // Idempotent second run
-    const second = applyLayouts(
-      layoutRes.layouts,
-      LAYOUT_PATCHES['api::product.product'],
-      hiddenRes.conf.metadatas,
-      HIDDEN_FIELDS['api::product.product'],
-    );
-    expect(second.changed).toBe(false);
-  });
-
-  it('organizes product.variant component layout and excludes hidden integrationId', () => {
-    const metadatas = {
-      integrationId: {},
-      title: {},
-      sku: {},
-      price: {},
-      purchasePrice: {},
-      purchasePriceCurrency: {},
-      stock: {},
-      weight: {},
-      boxTypeId: {},
-      isAvailable: {},
-      isDefault: {},
-    };
-    const res = applyLayouts(
-      { edit: [] },
-      COMPONENT_LAYOUT_PATCHES['product.variant'],
-      metadatas,
-      COMPONENT_HIDDEN_FIELDS['product.variant'],
-    );
-    expect(res.changed).toBe(true);
-    expect(res.layouts.edit).toEqual([
-      [{ name: 'title', size: 6 }, { name: 'sku', size: 6 }],
-      [{ name: 'price', size: 4 }, { name: 'purchasePrice', size: 4 }, { name: 'stock', size: 4 }],
-      [{ name: 'weight', size: 6 }, { name: 'boxTypeId', size: 6 }],
-      [{ name: 'isAvailable', size: 6 }, { name: 'isDefault', size: 6 }],
-    ]);
->>>>>>> feat/product-variants
   });
 });

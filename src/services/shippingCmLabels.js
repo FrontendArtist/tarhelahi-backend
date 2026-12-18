@@ -24,7 +24,6 @@ const LABEL_PATCHES = {
   },
   'api::product.product': {
     title: 'عنوان محصول',
-<<<<<<< HEAD
     slug: 'نامک (Slug)',
     shortDescription: 'توضیح کوتاه',
     description: 'توضیحات کامل',
@@ -44,10 +43,6 @@ const LABEL_PATCHES = {
     categories: 'دسته‌بندی‌ها',
     tags: 'برچسب‌ها',
     comments: 'نظرات',
-=======
-    slug: 'اسلاگ (نشانی)',
-    isAvailable: 'در دسترس برای فروش',
->>>>>>> feat/product-variants
     hasVariants: 'دارای تنوع (وزن / بسته‌بندی)',
     variantOptionLabel: 'عنوان انتخاب‌گر تنوع',
     variants: 'تنوع‌های محصول',
