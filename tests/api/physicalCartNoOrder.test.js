@@ -68,6 +68,12 @@ function fixture() {
         if (uid === 'api::coupon.coupon') {
           return { findOne: async () => coupon, update: async ({ data }) => Object.assign(coupon, data) };
         }
+        if (uid === 'api::checkout-batch.checkout-batch') {
+          return { findMany: async () => [], findOne: async () => null, update: async () => null };
+        }
+        if (uid === 'plugin::users-permissions.user') {
+          return { findOne: async () => null, update: async () => null };
+        }
         return orderTouch(uid);
       },
     },

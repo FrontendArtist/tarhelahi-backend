@@ -372,7 +372,19 @@ async function quoteInContext(strapi, input, items, buyer, address, options = {}
   const couponCode = input.couponCode?.trim().toUpperCase() || null;
   let couponDiscountInNoor = 0;
   const couponItemDiscounts = new Map();
-  if (couponCode) {
+  if (options.batchCouponOverride && (!couponCode || couponCode === options.batchCouponOverride.couponCode)) {
+    const override = options.batchCouponOverride;
+    couponDiscountInNoor = money(Number(override.couponDiscountInNoor) || 0);
+    if (Array.isArray(override.itemDiscounts)) {
+      for (const entry of override.itemDiscounts) {
+        if (entry.index !== undefined) {
+          couponItemDiscounts.set(entry.index, Number(entry.discountAmount) || 0);
+        } else if (entry.id !== undefined) {
+          couponItemDiscounts.set(entry.id, Number(entry.discountAmount) || 0);
+        }
+      }
+    }
+  } else if (couponCode) {
     const result = await strapi.service('api::coupon.coupon').validateAndCalculate(
       couponCode, couponItems, originalTotalInNoor - itemDiscountInNoor,
     );
@@ -402,15 +414,18 @@ async function quoteInContext(strapi, input, items, buyer, address, options = {}
       ...(options.quotedTotalIrr != null ? { quotedTotalIrr: options.quotedTotalIrr } : {}),
     },
   );
-  const priceInNoor = money(originalTotalInNoor - itemDiscountInNoor - couponDiscountInNoor + delivery.shippingAmountInNoor);
   const parcelByExternalId = new Map(
     (delivery.parcelQuotes || []).map((quote) => [quote.externalId, quote]),
   );
   const quotedItems = rows.map((row, index) => {
     const rowCatalogDiscount = (row.unitPriceInNoor - row.discountedUnitPriceInNoor) * row.quantity;
-    const rowCouponDiscount = couponItemDiscounts.has(index)
+    const rawRowCouponDiscount = couponItemDiscounts.has(index)
       ? couponItemDiscounts.get(index)
       : (couponItemDiscounts.get(`${row.type}:${row.externalId}`) || 0);
+    const rowCouponDiscount = Math.min(
+      Math.max(0, Number(rawRowCouponDiscount) || 0),
+      Math.max(0, row.lineTotalInNoor - rowCatalogDiscount),
+    );
     const rowPriceInNoor = money(row.lineTotalInNoor - rowCatalogDiscount - rowCouponDiscount);
     const { discountedUnitPriceInNoor, parcelFactors, unitSupplyCostAmount, unitSupplyCostCurrency, ...cleanRow } = row;
     const quotedParcel = parcelByExternalId.get(row.externalId);
@@ -447,6 +462,10 @@ async function quoteInContext(strapi, input, items, buyer, address, options = {}
       ...(parcel ? { parcel } : {}),
     };
   });
+  if (options.batchCouponOverride) {
+    couponDiscountInNoor = money(quotedItems.reduce((sum, item) => sum + item.couponDiscountInNoor, 0));
+  }
+  const priceInNoor = money(originalTotalInNoor - itemDiscountInNoor - couponDiscountInNoor + delivery.shippingAmountInNoor);
   const { parcelQuotes, ...deliveryPublic } = delivery;
   return {
     cartId: input.cartId,
@@ -505,5 +524,6 @@ async function assertAvailableInContext(strapi, snapshot) {
 
 module.exports = {
   selection, buyerProfile, addressOf, quote, assertAvailable, invalid,
-  fingerprint, shippingGate, quoteShippingIrr,
+  fingerprint, shippingGate, quoteShippingIrr, withShippingContext,
+  money, readSupplyCostAmount, readSupplyCostCurrency,
 };

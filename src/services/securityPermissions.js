@@ -20,6 +20,12 @@ const REQUIRED_AUTHENTICATED_ACTIONS = [
   'api::city.city.find',
 ];
 
+const REQUIRED_PUBLIC_ACTIONS = [
+  // Storefront product queries populate shippingOrigin (originId, displayName) for both guests and logged-in users.
+  'api::shipping-origin.shipping-origin.find',
+  'api::shipping-origin.shipping-origin.findOne',
+];
+
 const ADMIN_ROLE_TYPES = ['administrator', 'admin'];
 
 const REQUIRED_ADMIN_ACTIONS = [
@@ -148,6 +154,19 @@ async function ensureAuthenticatedPermissions(strapi) {
 }
 
 /**
+ * Ensures public and authenticated roles can read shipping origins (`originId`, `displayName`)
+ * when populated on public product queries.
+ */
+async function ensurePublicPermissions(strapi) {
+  return grantMissingPermissionsForRoleTypes(
+    strapi,
+    { type: { $in: NON_ADMIN_ROLE_TYPES } },
+    REQUIRED_PUBLIC_ACTIONS,
+    'public read permission(s) to public/authenticated role(s)',
+  );
+}
+
+/**
  * Ensures admin roles (`administrator`, `admin`) have DB permission entries for custom admin routes
  * guarded by `global::is-admin-or-api-token` (e.g. `/api/visitor-stat/stats`).
  */
@@ -164,9 +183,11 @@ module.exports = {
   RESTRICTED_ACTIONS,
   NON_ADMIN_ROLE_TYPES,
   REQUIRED_AUTHENTICATED_ACTIONS,
+  REQUIRED_PUBLIC_ACTIONS,
   ADMIN_ROLE_TYPES,
   REQUIRED_ADMIN_ACTIONS,
   revokeSensitivePublicPermissions,
   ensureAuthenticatedPermissions,
+  ensurePublicPermissions,
   ensureAdminPermissions,
 };

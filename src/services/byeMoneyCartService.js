@@ -3,6 +3,8 @@
 const { discountedPrice } = require('../api/order/services/checkout-pricing');
 const { confirmPurchase } = require('./byeMoneyPurchaseService');
 const { resolveItem, assertOwnership, quoteChapteredCourse } = require('./chapterCatalog');
+const { pruneCommittedItemsFromUserCartData } = require('./cartDataPruner');
+const checkoutBatch = require('./checkoutBatchService');
 const UID = 'api::byemoney-cart.byemoney-cart';
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const CART_LOCK = 1869767795;
@@ -74,7 +76,7 @@ function validateSelection(input) {
   }
 }
 // پیش‌نمایش و رزرو از یک محاسبه استفاده می‌کنند؛ این تابع هیچ داده‌ای نمی‌نویسد.
-async function quote(strapi, input) {
+async function quote(strapi, input, options = {}) {
   const buyer = await loadBuyer(strapi, input.buyerExternalUserId);
   const isForeign = buyer.is_foreigner === true;
   const items = [];
@@ -134,7 +136,21 @@ async function quote(strapi, input) {
     });
   }
   const code = input.couponCode?.trim().toUpperCase() || null;
-  if (code) {
+  if (options.batchCouponOverride && code && options.batchCouponOverride.couponCode === code) {
+    const override = options.batchCouponOverride;
+    const stock = require('./stockReservation');
+    for (const [index, item] of items.entries()) {
+      const normExtId = stock.normalizeExternalId(baseItems[index].externalCourseId);
+      const itemKey = `${item.type === 'chapter' ? 'course_chapter' : item.type}:${normExtId}`;
+      const rawItemKey = `${item.type === 'chapter' ? 'course_chapter' : item.type}:${baseItems[index].externalCourseId}`;
+      const discountRow = (override.itemDiscounts || []).find((row) => (
+        row.index !== undefined ? row.index === index : row.id === itemKey || row.id === rawItemKey || row.id === item.id
+      ));
+      const discount = Math.min(baseItems[index].priceInNoor, discountRow ? Number(discountRow.discountAmount) || 0 : 0);
+      baseItems[index].couponDiscountInNoor = discount;
+      baseItems[index].priceInNoor -= discount;
+    }
+  } else if (code) {
     const coupon = await strapi.service('api::coupon.coupon').validateAndCalculate(
       code,
       items,
@@ -193,12 +209,27 @@ async function prepare(strapi, input) {
       }
       return existing.snapshot;
     }
+    const batchCtx = await checkoutBatch.findBatchContextForCart(strapi, trx, input.cartId, input.buyerExternalUserId);
+    if (batchCtx) {
+      const expectedCouponCode = batchCtx.couponOverride?.couponCode || null;
+      if ((code || null) !== expectedCouponCode) {
+        fail('کد تخفیف ارسالی با دسته تسویه مطابقت ندارد.', 400);
+      }
+    }
+    const batchCouponOverride = batchCtx?.couponOverride && code && batchCtx.couponOverride.couponCode === code
+      ? batchCtx.couponOverride
+      : null;
     if (code) {
       await lockCoupon(strapi, trx, code);
     }
-    const snapshot = await quote(strapi, input);
+    const snapshot = await quote(strapi, input, batchCouponOverride ? { batchCouponOverride } : {});
+    if (batchCtx?.batch?.batchId) {
+      snapshot.batchId = batchCtx.batch.batchId;
+    }
     if (code) {
-      const consumed = await strapi.service('api::coupon.coupon').consumeCoupon(code);
+      const consumed = batchCtx
+        ? await checkoutBatch.consumeBatchCouponOnce(strapi, trx, batchCtx.batch, code)
+        : await strapi.service('api::coupon.coupon').consumeCoupon(code);
       if (!consumed.success) {
         fail(consumed.message);
       }
@@ -245,7 +276,9 @@ async function transition(strapi, input, action) {
       if (cart?.state === 'released') {
         return { success: true };
       }
-      if (cart?.couponCode) {
+      if (cart?.snapshot?.batchId) {
+        await checkoutBatch.releaseBatchCouponIfAllReleased(strapi, trx, cart.snapshot.batchId, cart.cartId);
+      } else if (cart?.couponCode) {
         await lockCoupon(strapi, trx, cart.couponCode);
         const coupons = await strapi.db
           .query('api::coupon.coupon')
@@ -330,6 +363,8 @@ async function transition(strapi, input, action) {
       where: { id: cart.id },
       data: { state: 'committed', purchaseIds: input.purchaseIds },
     });
+    await pruneCommittedItemsFromUserCartData(strapi, input.buyerExternalUserId, cart.snapshot?.items || []);
+    await checkoutBatch.markBatchCartCommitted(strapi, trx, cart.cartId, input.buyerExternalUserId);
     committedNotification = {
       cartId: input.cartId,
       buyerExternalUserId: input.buyerExternalUserId,

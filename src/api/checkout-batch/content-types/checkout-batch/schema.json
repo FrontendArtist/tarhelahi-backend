@@ -1,0 +1,49 @@
+{
+  "kind": "collectionType",
+  "collectionName": "checkout_batches",
+  "info": {
+    "singularName": "checkout-batch",
+    "pluralName": "checkout-batches",
+    "displayName": "Checkout Batch"
+  },
+  "options": {
+    "draftAndPublish": false
+  },
+  "attributes": {
+    "batchId": {
+      "type": "string",
+      "required": true,
+      "unique": true
+    },
+    "buyerExternalUserId": {
+      "type": "string",
+      "required": true
+    },
+    "topUpRequestId": {
+      "type": "string"
+    },
+    "couponCode": {
+      "type": "string"
+    },
+    "couponConsumed": {
+      "type": "boolean",
+      "default": false
+    },
+    "couponAllocation": {
+      "type": "json"
+    },
+    "groups": {
+      "type": "json"
+    },
+    "status": {
+      "type": "string",
+      "default": "pending"
+    },
+    "totalPriceInNoor": {
+      "type": "decimal"
+    },
+    "expiresAtUtc": {
+      "type": "datetime"
+    }
+  }
+}

@@ -710,6 +710,47 @@ export interface ApiCategoryCategory extends Struct.CollectionTypeSchema {
   };
 }
 
+export interface ApiCheckoutBatchCheckoutBatch
+  extends Struct.CollectionTypeSchema {
+  collectionName: 'checkout_batches';
+  info: {
+    displayName: 'Checkout Batch';
+    pluralName: 'checkout-batches';
+    singularName: 'checkout-batch';
+  };
+  options: {
+    draftAndPublish: false;
+  };
+  attributes: {
+    batchId: Schema.Attribute.String &
+      Schema.Attribute.Required &
+      Schema.Attribute.Unique;
+    buyerExternalUserId: Schema.Attribute.String & Schema.Attribute.Required;
+    couponAllocation: Schema.Attribute.JSON;
+    couponCode: Schema.Attribute.String;
+    couponConsumed: Schema.Attribute.Boolean &
+      Schema.Attribute.DefaultTo<false>;
+    createdAt: Schema.Attribute.DateTime;
+    createdBy: Schema.Attribute.Relation<'oneToOne', 'admin::user'> &
+      Schema.Attribute.Private;
+    expiresAtUtc: Schema.Attribute.DateTime;
+    groups: Schema.Attribute.JSON;
+    locale: Schema.Attribute.String & Schema.Attribute.Private;
+    localizations: Schema.Attribute.Relation<
+      'oneToMany',
+      'api::checkout-batch.checkout-batch'
+    > &
+      Schema.Attribute.Private;
+    publishedAt: Schema.Attribute.DateTime;
+    status: Schema.Attribute.String & Schema.Attribute.DefaultTo<'pending'>;
+    topUpRequestId: Schema.Attribute.String;
+    totalPriceInNoor: Schema.Attribute.Decimal;
+    updatedAt: Schema.Attribute.DateTime;
+    updatedBy: Schema.Attribute.Relation<'oneToOne', 'admin::user'> &
+      Schema.Attribute.Private;
+  };
+}
+
 export interface ApiCityCity extends Struct.CollectionTypeSchema {
   collectionName: 'cities';
   info: {
@@ -2735,6 +2776,7 @@ declare module '@strapi/strapi' {
       'api::byemoney-cart.byemoney-cart': ApiByemoneyCartByemoneyCart;
       'api::byemoney-purchase-log.byemoney-purchase-log': ApiByemoneyPurchaseLogByemoneyPurchaseLog;
       'api::category.category': ApiCategoryCategory;
+      'api::checkout-batch.checkout-batch': ApiCheckoutBatchCheckoutBatch;
       'api::city.city': ApiCityCity;
       'api::comment.comment': ApiCommentComment;
       'api::contact-message.contact-message': ApiContactMessageContactMessage;

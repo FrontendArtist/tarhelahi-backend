@@ -25,6 +25,43 @@ module.exports = {
       },
     },
     {
+      method: 'POST', path: '/course-carts/batch-preview',
+      handler: ctx => strapi.controller('api::integration.integration').previewBatchCart(ctx),
+      config: {
+        auth: { scope: [] },
+        middlewares: [
+          {
+            name: 'global::rate-limit',
+            config: {
+              keyPrefix: 'cart-batch-preview',
+              windowMs: 60 * 1000,
+              max: 60,
+            },
+          },
+        ],
+      },
+    },
+    {
+      method: 'POST', path: '/course-carts/batch',
+      handler: ctx => strapi.controller('api::integration.integration').createBatchCart(ctx),
+      config: { auth: { scope: [] } },
+    },
+    {
+      method: 'GET', path: '/course-carts/batch-active',
+      handler: ctx => strapi.controller('api::integration.integration').getActiveBatchCart(ctx),
+      config: { auth: { scope: [] } },
+    },
+    {
+      method: 'GET', path: '/course-carts/batch/:id',
+      handler: ctx => strapi.controller('api::integration.integration').getBatchCart(ctx),
+      config: { auth: { scope: [] } },
+    },
+    {
+      method: 'PATCH', path: '/course-carts/batch/:batchId',
+      handler: ctx => strapi.controller('api::integration.integration').patchBatchCart(ctx),
+      config: { auth: { scope: [] } },
+    },
+    {
       method: 'POST', path: '/course-carts/admin-preview',
       handler: ctx => strapi.controller('api::integration.integration').previewAdminCart(ctx),
       config: { auth: { scope: [] } },

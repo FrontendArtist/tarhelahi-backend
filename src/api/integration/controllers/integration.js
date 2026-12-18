@@ -94,6 +94,88 @@ module.exports = {
       ctx.body = cartErrorBody(error);
     }
   },
+  async previewBatchCart(ctx) {
+    const claims = await sessionClaims(ctx);
+    if (!claims) return;
+    try {
+      const { items, couponCode } = ctx.request.body || {};
+      ctx.set('Cache-Control', 'no-store');
+      ctx.body = await require('../../../services/checkoutBatchService').previewBatch(strapi, {
+        buyerExternalUserId: claims.documentId, items, couponCode, isPreview: true,
+      });
+    } catch (error) {
+      if (!error.status) throw error;
+      ctx.status = error.status;
+      ctx.body = cartErrorBody(error);
+    }
+  },
+  async createBatchCart(ctx) {
+    const claims = await sessionClaims(ctx);
+    if (!claims) return;
+    try {
+      const { batchId, items, couponCode } = ctx.request.body || {};
+      ctx.set('Cache-Control', 'no-store');
+      ctx.body = await require('../../../services/checkoutBatchService').createBatch(strapi, {
+        buyerExternalUserId: claims.documentId, batchId, items, couponCode,
+      });
+    } catch (error) {
+      if (!error.status) throw error;
+      ctx.status = error.status;
+      ctx.body = cartErrorBody(error);
+    }
+  },
+  async getActiveBatchCart(ctx) {
+    const claims = await sessionClaims(ctx);
+    if (!claims) return;
+    try {
+      ctx.set('Cache-Control', 'no-store');
+      const batch = await require('../../../services/checkoutBatchService').getActiveBatch(strapi, {
+        buyerExternalUserId: claims.documentId,
+      });
+      if (!batch) {
+        ctx.status = 204;
+        return;
+      }
+      ctx.body = batch;
+    } catch (error) {
+      if (!error.status) throw error;
+      ctx.status = error.status;
+      ctx.body = cartErrorBody(error);
+    }
+  },
+  async getBatchCart(ctx) {
+    const claims = await sessionClaims(ctx);
+    if (!claims) return;
+    try {
+      const checkAvailability = ctx.query?.checkAvailability === 'true' || ctx.query?.checkAvailability === '1';
+      ctx.set('Cache-Control', 'no-store');
+      ctx.body = await require('../../../services/checkoutBatchService').getBatch(strapi, {
+        buyerExternalUserId: claims.documentId,
+        id: ctx.params.id,
+        checkAvailability,
+      });
+    } catch (error) {
+      if (!error.status) throw error;
+      ctx.status = error.status;
+      ctx.body = cartErrorBody(error);
+    }
+  },
+  async patchBatchCart(ctx) {
+    const claims = await sessionClaims(ctx);
+    if (!claims) return;
+    try {
+      ctx.set('Cache-Control', 'no-store');
+      ctx.body = await require('../../../services/checkoutBatchService').patchBatch(strapi, {
+        buyerExternalUserId: claims.documentId,
+        batchId: ctx.params.batchId,
+        ...(ctx.request.body || {}),
+      });
+    } catch (error) {
+      if (!error.status) throw error;
+      ctx.status = error.status;
+      ctx.body = cartErrorBody(error);
+    }
+  },
   prepareCart: ctx => cartAction(ctx, 'prepare'),
   checkCart: ctx => cartAction(ctx, 'check'),
   commitCart: ctx => cartAction(ctx, 'commit'),
