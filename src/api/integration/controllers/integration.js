@@ -19,10 +19,89 @@ function cartErrorBody(error) {
   };
 }
 
+const FORBIDDEN_LEGACY_BODY_KEYS = new Set([
+  'buyerExternalUserId',
+  'status',
+  'state',
+  'groupStatus',
+  'topUpRequestId',
+  'couponConsumed',
+  'couponAllocation',
+  'totalPriceInNoor',
+  'priceInNoor',
+  'couponOverride',
+  'batchCouponOverride',
+  'reservationSetId',
+]);
+
+function hasForbiddenBodyKey(body, allowKeys = []) {
+  if (!body || typeof body !== 'object' || Array.isArray(body)) return null;
+  const allow = new Set(allowKeys);
+  for (const key of Object.keys(body)) {
+    if (!allow.has(key) && FORBIDDEN_LEGACY_BODY_KEYS.has(key)) {
+      return key;
+    }
+  }
+  return null;
+}
+
+function reservationErrorBody(error, fallbackBatchId = null) {
+  return {
+    code: error.code || 'BATCH_CONFLICT',
+    error: error.message,
+    batchId: error.batchId ?? fallbackBatchId ?? null,
+    lines: Array.isArray(error.lines) ? error.lines : [],
+  };
+}
+
+async function reservationSetAction(ctx, action) {
+  const batchIdParam = ctx.params?.reservationSetId || null;
+  try {
+    const body = ctx.request.body;
+    if (!body || typeof body !== 'object' || Array.isArray(body)) {
+      ctx.status = 400;
+      ctx.body = { code: 'BATCH_INVALID', error: 'بدنهٔ درخواست معتبر نیست.', batchId: batchIdParam, lines: [] };
+      return;
+    }
+    if (batchIdParam && body.reservationSetId !== undefined &&
+      String(body.reservationSetId).trim().toLowerCase() !== String(batchIdParam).trim().toLowerCase()) {
+      ctx.status = 400;
+      ctx.body = { code: 'BATCH_INVALID', error: 'شناسهٔ مجموعه رزرو در بدنه با مسیر مطابقت ندارد.', batchId: batchIdParam, lines: [] };
+      return;
+    }
+    const service = require('../../../services/cartReservationService');
+    const input = batchIdParam ? { ...body, reservationSetId: batchIdParam } : { ...body };
+    ctx.set('Cache-Control', 'no-store');
+    ctx.body = await service[action](strapi, input);
+  } catch (error) {
+    if (!error.status) throw error;
+    ctx.status = error.status;
+    ctx.body = reservationErrorBody(error, batchIdParam);
+  }
+}
+
 async function cartAction(ctx, action) {
   try {
     const service = require('../../../services/byeMoneyCartService');
-    const input = { ...ctx.request.body, ...(ctx.params.cartId ? { cartId: ctx.params.cartId } : {}) };
+    const rawBody = ctx.request.body || {};
+    if (typeof rawBody !== 'object' || Array.isArray(rawBody)) {
+      ctx.status = 400;
+      ctx.body = { code: 'CART_INVALID', error: 'بدنهٔ درخواست معتبر نیست.' };
+      return;
+    }
+    if (ctx.params.cartId && rawBody.cartId !== undefined &&
+      String(rawBody.cartId).trim().toLowerCase() !== String(ctx.params.cartId).trim().toLowerCase()) {
+      ctx.status = 400;
+      ctx.body = { code: 'CART_INVALID', error: 'شناسهٔ سبد در بدنه با مسیر مطابقت ندارد.' };
+      return;
+    }
+    const forbiddenKey = hasForbiddenBodyKey(rawBody, ['buyerExternalUserId']);
+    if (forbiddenKey) {
+      ctx.status = 400;
+      ctx.body = { code: 'CART_INVALID', error: `فیلد غیرمجاز در درخواست: ${forbiddenKey}` };
+      return;
+    }
+    const input = { ...rawBody, ...(ctx.params.cartId ? { cartId: ctx.params.cartId } : {}) };
     ctx.body = action === 'prepare' ? await service.prepare(strapi, input) : await service.transition(strapi, input, action);
   } catch (error) {
     if (!error.status) throw error;
@@ -94,88 +173,11 @@ module.exports = {
       ctx.body = cartErrorBody(error);
     }
   },
-  async previewBatchCart(ctx) {
-    const claims = await sessionClaims(ctx);
-    if (!claims) return;
-    try {
-      const { items, couponCode } = ctx.request.body || {};
-      ctx.set('Cache-Control', 'no-store');
-      ctx.body = await require('../../../services/checkoutBatchService').previewBatch(strapi, {
-        buyerExternalUserId: claims.documentId, items, couponCode, isPreview: true,
-      });
-    } catch (error) {
-      if (!error.status) throw error;
-      ctx.status = error.status;
-      ctx.body = cartErrorBody(error);
-    }
-  },
-  async createBatchCart(ctx) {
-    const claims = await sessionClaims(ctx);
-    if (!claims) return;
-    try {
-      const { batchId, items, couponCode } = ctx.request.body || {};
-      ctx.set('Cache-Control', 'no-store');
-      ctx.body = await require('../../../services/checkoutBatchService').createBatch(strapi, {
-        buyerExternalUserId: claims.documentId, batchId, items, couponCode,
-      });
-    } catch (error) {
-      if (!error.status) throw error;
-      ctx.status = error.status;
-      ctx.body = cartErrorBody(error);
-    }
-  },
-  async getActiveBatchCart(ctx) {
-    const claims = await sessionClaims(ctx);
-    if (!claims) return;
-    try {
-      ctx.set('Cache-Control', 'no-store');
-      const batch = await require('../../../services/checkoutBatchService').getActiveBatch(strapi, {
-        buyerExternalUserId: claims.documentId,
-      });
-      if (!batch) {
-        ctx.status = 204;
-        return;
-      }
-      ctx.body = batch;
-    } catch (error) {
-      if (!error.status) throw error;
-      ctx.status = error.status;
-      ctx.body = cartErrorBody(error);
-    }
-  },
-  async getBatchCart(ctx) {
-    const claims = await sessionClaims(ctx);
-    if (!claims) return;
-    try {
-      const checkAvailability = ctx.query?.checkAvailability === 'true' || ctx.query?.checkAvailability === '1';
-      ctx.set('Cache-Control', 'no-store');
-      ctx.body = await require('../../../services/checkoutBatchService').getBatch(strapi, {
-        buyerExternalUserId: claims.documentId,
-        id: ctx.params.id,
-        checkAvailability,
-      });
-    } catch (error) {
-      if (!error.status) throw error;
-      ctx.status = error.status;
-      ctx.body = cartErrorBody(error);
-    }
-  },
-  async patchBatchCart(ctx) {
-    const claims = await sessionClaims(ctx);
-    if (!claims) return;
-    try {
-      ctx.set('Cache-Control', 'no-store');
-      ctx.body = await require('../../../services/checkoutBatchService').patchBatch(strapi, {
-        buyerExternalUserId: claims.documentId,
-        batchId: ctx.params.batchId,
-        ...(ctx.request.body || {}),
-      });
-    } catch (error) {
-      if (!error.status) throw error;
-      ctx.status = error.status;
-      ctx.body = cartErrorBody(error);
-    }
-  },
+  previewReservationSet: ctx => reservationSetAction(ctx, 'preview'),
+  prepareReservationSet: ctx => reservationSetAction(ctx, 'prepare'),
+  checkReservationSet: ctx => reservationSetAction(ctx, 'check'),
+  commitReservationSet: ctx => reservationSetAction(ctx, 'commit'),
+  releaseReservationSet: ctx => reservationSetAction(ctx, 'release'),
   prepareCart: ctx => cartAction(ctx, 'prepare'),
   checkCart: ctx => cartAction(ctx, 'check'),
   commitCart: ctx => cartAction(ctx, 'commit'),

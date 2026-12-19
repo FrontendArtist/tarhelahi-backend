@@ -5,7 +5,6 @@ const pricing = require('./physicalCartQuote');
 const shipping = require('./cartShipping');
 const { confirmPurchase } = require('./byeMoneyPurchaseService');
 const { pruneCommittedItemsFromUserCartData } = require('./cartDataPruner');
-const checkoutBatch = require('./checkoutBatchService');
 const UID = 'api::byemoney-cart.byemoney-cart';
 const CART_LOCK = 1869767795;
 const BUYER_LOCK = 1869767796;
@@ -55,6 +54,9 @@ async function prepare(strapi, input) {
   const gate = await pricing.shippingGate(strapi, input, items);
   if (gate.fingerprint) {
     const stored = await strapi.db.query(UID).findOne({ where: { cartId: input.cartId } });
+    if (stored && stored.snapshot?.reservationSetId) {
+      stock.conflict('این رزرو عضو یک خرید چندمبدأیی است و فقط از مسیر مجموعه مدیریت می‌شود.');
+    }
     if (stored && stored.fingerprint === gate.fingerprint && stored.state !== 'released') {
       return stored.snapshot;
     }
@@ -83,6 +85,9 @@ async function prepare(strapi, input) {
     const repository = strapi.db.query(UID);
     const existing = await repository.findOne({ where: { cartId: input.cartId } });
     if (existing) {
+      if (existing.snapshot?.reservationSetId) {
+        stock.conflict('این رزرو عضو یک خرید چندمبدأیی است و فقط از مسیر مجموعه مدیریت می‌شود.');
+      }
       if (existing.fingerprint !== fingerprint || existing.state === 'released') {
         stock.conflict('شناسهٔ سبد با درخواست قبلی سازگار نیست.');
       }
@@ -91,16 +96,6 @@ async function prepare(strapi, input) {
     if (gate.fingerprint && fingerprint !== gate.fingerprint) {
       stock.conflict(SHIPPING_CHANGED);
     }
-    const batchCtx = await checkoutBatch.findBatchContextForCart(strapi, trx, input.cartId, buyer.documentId);
-    if (batchCtx) {
-      const expectedCouponCode = batchCtx.couponOverride?.couponCode || null;
-      if ((code || null) !== expectedCouponCode) {
-        pricing.invalid('کد تخفیف ارسالی با دسته تسویه مطابقت ندارد.');
-      }
-    }
-    const batchCouponOverride = batchCtx?.couponOverride && code && batchCtx.couponOverride.couponCode === code
-      ? batchCtx.couponOverride
-      : null;
     if (code) {
       await couponLock(strapi, trx, code);
     }
@@ -109,22 +104,14 @@ async function prepare(strapi, input) {
     await stock.lockProducts(trx, [...physicalItems].sort((left, right) => left.externalId < right.externalId ? -1 : 1));
     const snapshot = await pricing.quote(
       strapi, input, items, buyer, address,
-      {
-        ...(gate.callsPostex ? { quotedTotalIrr: gate.quotedTotalIrr } : {}),
-        ...(batchCouponOverride ? { batchCouponOverride } : {}),
-      },
+      gate.callsPostex ? { quotedTotalIrr: gate.quotedTotalIrr } : {},
     );
     const reservation = await stock.reserve(strapi, trx, input.cartId, physicalItems);
     if (code) {
-      const result = batchCtx
-        ? await checkoutBatch.consumeBatchCouponOnce(strapi, trx, batchCtx.batch, code)
-        : await strapi.service('api::coupon.coupon').consumeCoupon(code);
+      const result = await strapi.service('api::coupon.coupon').consumeCoupon(code);
       if (!result.success) {
         stock.conflict(result.message);
       }
-    }
-    if (batchCtx?.batch?.batchId) {
-      snapshot.batchId = batchCtx.batch.batchId;
     }
     snapshot.contractVersion = 'physical-v1';
     snapshot.expiresAtUtc = new Date(reservation.expires_at).toISOString();
@@ -166,11 +153,7 @@ async function transition(strapi, trx, cart, input, action) {
     if (cart.state === 'committed') {
       stock.conflict('خرید پرداخت‌شده قابل آزادسازی نیست.');
     }
-    if (cart.snapshot?.batchId) {
-      await checkoutBatch.releaseBatchCouponIfAllReleased(strapi, trx, cart.snapshot.batchId, cart.cartId);
-    } else {
-      await releaseCoupon(strapi, trx, cart.couponCode);
-    }
+    await releaseCoupon(strapi, trx, cart.couponCode);
     await stock.transition(strapi, trx, cart.cartId, 'release');
     await repository.update({ where: { id: cart.id }, data: { state: 'released' } });
     return { success: true };
@@ -226,7 +209,6 @@ async function transition(strapi, trx, cart, input, action) {
     data: { state: 'committed', purchaseIds: input.purchaseIds },
   });
   await pruneCommittedItemsFromUserCartData(strapi, input.buyerExternalUserId, cart.snapshot?.items || []);
-  await checkoutBatch.markBatchCartCommitted(strapi, trx, cart.cartId, input.buyerExternalUserId);
   return { success: true };
 }
 

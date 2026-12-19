@@ -16,7 +16,17 @@ function invalid(message) {
   throw error;
 }
 
-function selection(input) {
+function compareItems(left, right) {
+  if (left.type !== right.type) {
+    return left.type < right.type ? -1 : 1;
+  }
+  if (left.externalId !== right.externalId) {
+    return left.externalId < right.externalId ? -1 : 1;
+  }
+  return 0;
+}
+
+function selection(input, { rejectNumericProductId = false } = {}) {
   if (input.externalCourseIds != null || !Array.isArray(input.items) || input.items.length < 1 || input.items.length > 100) {
     invalid('اقلام سبد مختلط معتبر نیستند.');
   }
@@ -29,6 +39,9 @@ function selection(input) {
       (item.type !== 'product' && item.quantity !== 1)) {
       invalid('هویت، نوع یا تعداد ردیف سبد معتبر نیست.');
     }
+    if (rejectNumericProductId && item.type === 'product' && /^\d+$/.test(externalId)) {
+      invalid('شناسهٔ عددی کالا مجاز نیست؛ از documentId یا شناسهٔ گونه استفاده کنید.');
+    }
     const key = `${item.type}:${externalId}`;
     if (keys.has(key)) {
       invalid('قلم سبد تکراری است.');
@@ -36,11 +49,7 @@ function selection(input) {
     keys.add(key);
     return { externalId, type: item.type, quantity: item.quantity };
   });
-  return items.sort((left, right) => {
-    const leftKey = `${left.type}:${left.externalId}`;
-    const rightKey = `${right.type}:${right.externalId}`;
-    return leftKey < rightKey ? -1 : 1;
-  });
+  return items.sort(compareItems);
 }
 
 async function buyerProfile(strapi, externalId) {
@@ -270,78 +279,102 @@ async function quote(strapi, input, items, buyer, address, options = {}) {
   );
 }
 
-async function quoteInContext(strapi, input, items, buyer, address, options = {}) {
-  const rows = [];
-  const couponItems = [];
-  const productRecords = [];
-  let itemDiscountInNoor = 0;
-  for (const item of items) {
-    let record;
-    let resolved;
-    let basePrice;
-    let price;
-    if (item.type === 'product') {
-      record = await stock.assertPublished(strapi, item);
-      productRecords.push(record);
+async function resolveCatalogLine(strapi, item, buyer, { checkStock = true, requireOrigin = false, requireParcel = true } = {}) {
+  let record;
+  let resolved = null;
+  let origin = null;
+  let basePrice;
+  let price;
+
+  if (item.type === 'product') {
+    record = await stock.assertPublished(strapi, item);
+    if (requireOrigin) {
+      origin = shippingOrigins.normalizeOrigin(record.shippingOrigin);
+      if (!origin) {
+        shipping.throwShippingConflict({
+          reason: shipping.SHIPPING_CONFIG_ERROR,
+          diagnostic: shippingOrigins.MISSING_ORIGIN_MESSAGE,
+          strapi,
+          userId: buyer?.documentId,
+          productIds: [item.externalId],
+          itemIds: [item.externalId],
+          originId: null,
+        });
+      }
+    }
+    if (checkStock) {
       const availableQuantity = await stock.available(strapi, item.externalId);
       if (availableQuantity < item.quantity) {
         stock.lineFailure(item, availableQuantity === 0 ? 'OUT_OF_STOCK' : 'INSUFFICIENT_STOCK', availableQuantity);
       }
-      basePrice = Number(record.price);
-      price = discountedPrice(record);
-      if (record.variantIntegrationId) {
-        const wholeBase = variantIdentity.parseVariantSalePrice(basePrice);
-        const wholePrice = variantIdentity.parseVariantSalePrice(price);
-        if (wholeBase == null || wholePrice == null) {
-          invalid('قیمت پایهٔ قلم معتبر نیست.');
-        }
-        basePrice = wholeBase;
-        price = wholePrice;
+    }
+    basePrice = Number(record.price);
+    price = discountedPrice(record);
+    if (record.variantIntegrationId) {
+      const wholeBase = variantIdentity.parseVariantSalePrice(basePrice);
+      const wholePrice = variantIdentity.parseVariantSalePrice(price);
+      if (wholeBase == null || wholePrice == null) {
+        invalid('قیمت پایهٔ قلم معتبر نیست.');
       }
+      basePrice = wholeBase;
+      price = wholePrice;
+    }
+  } else {
+    try {
+      resolved = await resolveItem(strapi, item.externalId);
+      if (resolved.type !== item.type) {
+        stock.lineFailure(item, 'SALE_STOPPED');
+      }
+      await assertOwnership(strapi, buyer, resolved);
+    } catch (error) {
+      if (error.status && !error.lineError) {
+        error.lineError = { ...item, reason: error.reason || 'SALE_STOPPED' };
+      }
+      throw error;
+    }
+    record = resolved.chapter || resolved.course;
+    if (
+      !resolved.chapter &&
+      resolved.course.isChaptered === true &&
+      Array.isArray(resolved.course.chapters) &&
+      resolved.course.chapters.length > 0
+    ) {
+      const quoted = await quoteChapteredCourse(
+        strapi,
+        buyer,
+        resolved.course,
+        buyer.is_foreigner === true,
+      );
+      basePrice = quoted.basePrice;
+      price = quoted.price;
     } else {
-      try {
-        resolved = await resolveItem(strapi, item.externalId);
-        if (resolved.type !== item.type) {
-          stock.lineFailure(item, 'SALE_STOPPED');
-        }
-        await assertOwnership(strapi, buyer, resolved);
-      } catch (error) {
-        if (error.status && !error.lineError) {
-          error.lineError = { ...item, reason: error.reason || 'SALE_STOPPED' };
-        }
-        throw error;
-      }
-      record = resolved.chapter || resolved.course;
-      if (
-        !resolved.chapter &&
-        resolved.course.isChaptered === true &&
-        Array.isArray(resolved.course.chapters) &&
-        resolved.course.chapters.length > 0
-      ) {
-        const quoted = await quoteChapteredCourse(
-          strapi,
-          buyer,
-          resolved.course,
-          buyer.is_foreigner === true,
-        );
-        basePrice = quoted.basePrice;
-        price = quoted.price;
-      } else {
-        basePrice = resolved.chapter ? Number(record.price) : Number(
-          buyer.is_foreigner && Number(record.internationalPrice) > 0 ? record.internationalPrice : record.price,
-        );
-        price = resolved.chapter ? basePrice : discountedPrice(record, buyer.is_foreigner === true);
-      }
+      basePrice = resolved.chapter ? Number(record.price) : Number(
+        buyer.is_foreigner && Number(record.internationalPrice) > 0 ? record.internationalPrice : record.price,
+      );
+      price = resolved.chapter ? basePrice : discountedPrice(record, buyer.is_foreigner === true);
     }
-    if (record.price == null || String(record.price).trim() === '' || basePrice < price) {
-      invalid('قیمت پایهٔ قلم معتبر نیست.');
-    }
-    money(basePrice);
-    money(price);
-    const lineTotalInNoor = money(basePrice * item.quantity);
-    itemDiscountInNoor = money(itemDiscountInNoor + (basePrice - price) * item.quantity);
-    const parent = resolved?.course;
-    couponItems.push({
+  }
+
+  if (record.price == null || String(record.price).trim() === '' || basePrice < price) {
+    invalid('قیمت پایهٔ قلم معتبر نیست.');
+  }
+  money(basePrice);
+  money(price);
+
+  const lineTotalInNoor = money(basePrice * item.quantity);
+  const parent = resolved?.course;
+  const chapterTitle = resolved?.chapter && resolved?.course
+    ? `${resolved.course.title} (${resolved.chapter.title})`
+    : record.title;
+  const parcelFactors = item.type === 'product' && requireParcel
+    ? shipping.requireProductParcelOrConflict(item, record)
+    : undefined;
+
+  return {
+    record,
+    resolved,
+    origin,
+    couponItem: {
       id: `${item.type}:${item.externalId}`,
       documentId: parent?.documentId || record.documentId,
       ...(parent ? { courseId: parent.id } : { productId: record.id }),
@@ -349,11 +382,8 @@ async function quoteInContext(strapi, input, items, buyer, address, options = {}
       type: item.type === 'course_chapter' ? 'chapter' : item.type,
       quantity: item.quantity,
       price,
-    });
-    const chapterTitle = resolved?.chapter && resolved?.course
-      ? `${resolved.course.title} (${resolved.chapter.title})`
-      : record.title;
-    rows.push({
+    },
+    row: {
       ...item,
       parentExternalId: resolved?.parentExternalId || record.parentDocumentId || null,
       title: chapterTitle,
@@ -363,43 +393,221 @@ async function quoteInContext(strapi, input, items, buyer, address, options = {}
       discountedUnitPriceInNoor: price,
       unitSupplyCostAmount: item.type === 'product' ? readSupplyCostAmount(record) : null,
       unitSupplyCostCurrency: item.type === 'product' ? readSupplyCostCurrency(record) : null,
-      ...(item.type === 'product'
-        ? { parcelFactors: shipping.requireProductParcelOrConflict(item, record) }
-        : {}),
-    });
+      ...(parcelFactors ? { parcelFactors } : {}),
+    },
+  };
+}
+
+async function validateCouponOnce(strapi, rawCode, couponItems, subtotalAfterCatalog) {
+  const normalizedCode = typeof rawCode === 'string' ? rawCode.trim().toUpperCase() || null : null;
+  if (!normalizedCode || couponItems.length === 0) {
+    return { valid: true, couponCode: null, couponDiscountInNoor: 0, discountsByIndex: new Map(), message: null };
+  }
+  const result = await strapi.service('api::coupon.coupon').validateAndCalculate(
+    normalizedCode,
+    couponItems,
+    subtotalAfterCatalog,
+  );
+  if (!result || !result.valid) {
+    return {
+      valid: false,
+      couponCode: normalizedCode,
+      couponDiscountInNoor: 0,
+      discountsByIndex: new Map(),
+      message: result?.message || 'کد تخفیف معتبر نیست.',
+    };
+  }
+  const couponDiscountInNoor = money(Number(result.discountAmount));
+  if (!Number.isSafeInteger(couponDiscountInNoor)) {
+    invalid('مبلغ تخفیف کوپن معتبر نیست.');
+  }
+  const discountsByIndex = new Map();
+  if (Array.isArray(result.itemDiscounts)) {
+    for (const entry of result.itemDiscounts) {
+      const amount = Number(entry?.discountAmount) || 0;
+      if (!Number.isSafeInteger(amount) || amount < 0) {
+        invalid('سهم تخفیف قلم نامعتبر است.');
+      }
+      if (Number.isInteger(entry?.index) && entry.index >= 0 && entry.index < couponItems.length) {
+        discountsByIndex.set(entry.index, (discountsByIndex.get(entry.index) || 0) + amount);
+      } else if (entry?.id !== undefined) {
+        const matchedIndex = couponItems.findIndex((ci) => ci.id === entry.id);
+        if (matchedIndex >= 0) {
+          discountsByIndex.set(matchedIndex, (discountsByIndex.get(matchedIndex) || 0) + amount);
+        }
+      }
+    }
+  }
+  return {
+    valid: true,
+    couponCode: normalizedCode,
+    couponDiscountInNoor,
+    discountsByIndex,
+    message: null,
+  };
+}
+
+async function buildGroupDelivery(strapi, group, addressSnapshot, userId, options = {}) {
+  if (group.isDigital) {
+    return {
+      shippingAmountInNoor: 0,
+      packagingAmountInNoor: 0,
+      estimatedCarrierCostIrr: null,
+      requestPostexPackaging: false,
+      shippingRuleLabel: options.digitalLabel !== undefined ? options.digitalLabel : 'بدون ارسال',
+      parcelQuotes: [],
+    };
+  }
+  return withShippingContext(strapi, userId, group.items, async () => {
+    shipping.setContext({ originId: group.originId });
+    return shipping.calculate(
+      strapi,
+      group.rows,
+      addressSnapshot,
+      {
+        fromCityId: group.originCityId,
+        originId: group.originId,
+        userId,
+        ...(options.quotedTotalIrr != null ? { quotedTotalIrr: options.quotedTotalIrr } : {}),
+      },
+    );
+  });
+}
+
+function multiOriginStampFingerprint(input, items, address, groupFacts, stamp) {
+  const code = couponCode(input);
+  return JSON.stringify([
+    input.buyerExternalUserId,
+    items,
+    code,
+    address.addressVersion,
+    groupFacts.map((gf) => ({
+      originId: gf.origin.originId,
+      cityId: gf.origin.cityId,
+      lines: gf.lines.map((row) => ({
+        externalId: row.externalId,
+        price: row.price,
+        discountedPrice: row.discountedPrice,
+        weightGrams: row.weightGrams,
+        boxTypeId: row.boxTypeId,
+        isFragile: row.isFragile,
+      })),
+    })),
+    stamp,
+  ]);
+}
+
+async function collectMultiOriginProducts(strapi, items, userId) {
+  const groupsMap = new Map();
+  for (const item of items) {
+    if (item.type !== 'product') {
+      continue;
+    }
+    const record = await stock.assertPublished(strapi, item);
+    const origin = shippingOrigins.normalizeOrigin(record.shippingOrigin);
+    if (!origin) {
+      shipping.throwShippingConflict({
+        reason: shipping.SHIPPING_CONFIG_ERROR,
+        diagnostic: shippingOrigins.MISSING_ORIGIN_MESSAGE,
+        strapi,
+        userId,
+        productIds: [item.externalId],
+        itemIds: [item.externalId],
+        originId: null,
+      });
+    }
+    if (!groupsMap.has(origin.originId)) {
+      groupsMap.set(origin.originId, { origin, products: [] });
+    }
+    groupsMap.get(origin.originId).products.push({ item, record });
+  }
+  return [...groupsMap.keys()].sort().map((originId) => groupsMap.get(originId));
+}
+
+async function multiOriginShippingGate(strapi, input, items) {
+  if (!items.some((item) => item.type === 'product')) {
+    return { route: 'Cart', fingerprint: null, quotedGroups: [] };
+  }
+  return withShippingContext(strapi, input?.buyerExternalUserId, items, async () => {
+    const settings = await loadSettings(strapi);
+    if (shipping.readMode(settings) !== shipping.MODE_POSTEX) {
+      return { route: null, fingerprint: null, quotedGroups: [] };
+    }
+    const productGroups = await collectMultiOriginProducts(strapi, items, input.buyerExternalUserId);
+    if (productGroups.length < 2) {
+      return { route: 'Cart', fingerprint: null, quotedGroups: [] };
+    }
+
+    const buyer = await buyerProfile(strapi, input.buyerExternalUserId);
+    const address = addressOf(buyer, items, false);
+    const groupFacts = productGroups.map(({ origin, products }) => ({
+      origin,
+      lines: products.map(({ item, record }) => {
+        const factors = shipping.requireProductParcelOrConflict(item, record);
+        return {
+          externalId: item.externalId,
+          quantity: item.quantity,
+          price: Number(record.price),
+          discountedPrice: discountedPrice(record),
+          weightGrams: factors.weightGrams,
+          boxTypeId: factors.boxTypeId,
+          isFragile: factors.isFragile === true,
+          parcelFactors: factors,
+        };
+      }),
+    }));
+    const stamp = shipping.shippingStamp(settings);
+    const quotedGroups = groupFacts
+      .filter((gf) => {
+        const subtotal = gf.lines.reduce((sum, row) => sum + row.discountedPrice * row.quantity, 0);
+        return stamp.threshold == null || subtotal < stamp.threshold;
+      })
+      .map((gf) => ({
+        rows: shippingRows(gf.lines),
+        addressSnapshot: address.addressSnapshot,
+        fromCityId: gf.origin.cityId,
+        originId: gf.origin.originId,
+        userId: buyer.documentId,
+      }));
+    return {
+      route: 'Batch',
+      fingerprint: multiOriginStampFingerprint(input, items, address, groupFacts, stamp),
+      quotedGroups,
+    };
+  });
+}
+
+async function quoteInContext(strapi, input, items, buyer, address, options = {}) {
+  const rows = [];
+  const couponItems = [];
+  const productRecords = [];
+  let itemDiscountInNoor = 0;
+  for (const item of items) {
+    const line = await resolveCatalogLine(strapi, item, buyer, { checkStock: true });
+    if (item.type === 'product') {
+      productRecords.push(line.record);
+    }
+    itemDiscountInNoor = money(itemDiscountInNoor + (line.row.unitPriceInNoor - line.row.discountedUnitPriceInNoor) * line.row.quantity);
+    couponItems.push(line.couponItem);
+    rows.push(line.row);
   }
   const originalTotalInNoor = money(rows.reduce((sum, item) => sum + item.lineTotalInNoor, 0));
   const couponCode = input.couponCode?.trim().toUpperCase() || null;
   let couponDiscountInNoor = 0;
   const couponItemDiscounts = new Map();
-  if (options.batchCouponOverride && (!couponCode || couponCode === options.batchCouponOverride.couponCode)) {
-    const override = options.batchCouponOverride;
-    couponDiscountInNoor = money(Number(override.couponDiscountInNoor) || 0);
-    if (Array.isArray(override.itemDiscounts)) {
-      for (const entry of override.itemDiscounts) {
-        if (entry.index !== undefined) {
-          couponItemDiscounts.set(entry.index, Number(entry.discountAmount) || 0);
-        } else if (entry.id !== undefined) {
-          couponItemDiscounts.set(entry.id, Number(entry.discountAmount) || 0);
-        }
-      }
-    }
-  } else if (couponCode) {
-    const result = await strapi.service('api::coupon.coupon').validateAndCalculate(
-      couponCode, couponItems, originalTotalInNoor - itemDiscountInNoor,
+  if (couponCode) {
+    const couponResult = await validateCouponOnce(
+      strapi,
+      couponCode,
+      couponItems,
+      originalTotalInNoor - itemDiscountInNoor,
     );
-    if (!result.valid) {
-      invalid(result.message);
+    if (!couponResult.valid) {
+      invalid(couponResult.message);
     }
-    couponDiscountInNoor = money(Number(result.discountAmount));
-    if (Array.isArray(result.itemDiscounts)) {
-      for (const entry of result.itemDiscounts) {
-        if (entry.index !== undefined) {
-          couponItemDiscounts.set(entry.index, Number(entry.discountAmount) || 0);
-        } else if (entry.id !== undefined) {
-          couponItemDiscounts.set(entry.id, Number(entry.discountAmount) || 0);
-        }
-      }
+    couponDiscountInNoor = couponResult.couponDiscountInNoor;
+    for (const [idx, amount] of couponResult.discountsByIndex.entries()) {
+      couponItemDiscounts.set(idx, amount);
     }
   }
   const origin = shippingOrigins.resolveCartOrigin(productRecords);
@@ -462,9 +670,6 @@ async function quoteInContext(strapi, input, items, buyer, address, options = {}
       ...(parcel ? { parcel } : {}),
     };
   });
-  if (options.batchCouponOverride) {
-    couponDiscountInNoor = money(quotedItems.reduce((sum, item) => sum + item.couponDiscountInNoor, 0));
-  }
   const priceInNoor = money(originalTotalInNoor - itemDiscountInNoor - couponDiscountInNoor + delivery.shippingAmountInNoor);
   const { parcelQuotes, ...deliveryPublic } = delivery;
   return {
@@ -523,7 +728,9 @@ async function assertAvailableInContext(strapi, snapshot) {
 }
 
 module.exports = {
-  selection, buyerProfile, addressOf, quote, assertAvailable, invalid,
+  selection, compareItems, buyerProfile, addressOf, quote, assertAvailable, invalid,
   fingerprint, shippingGate, quoteShippingIrr, withShippingContext,
+  multiOriginShippingGate,
+  resolveCatalogLine, validateCouponOnce, buildGroupDelivery,
   money, readSupplyCostAmount, readSupplyCostCurrency,
 };

@@ -1,0 +1,725 @@
+'use strict';
+
+jest.mock('../../src/services/stockReservation', () => {
+  const actual = jest.requireActual('../../src/services/stockReservation');
+  return {
+    ...actual,
+    lock: jest.fn(async () => {}),
+    lockProducts: jest.fn(async () => {}),
+    reserve: jest.fn(async () => ({ expires_at: new Date(Date.now() + 30 * 60 * 1000).toISOString() })),
+    transition: jest.fn(async () => ({ state: 'reserved' })),
+    available: jest.fn(async () => 10),
+    assertPublished: jest.fn(),
+  };
+});
+
+jest.mock('../../src/services/chapterCatalog', () => ({
+  resolveItem: jest.fn(),
+  assertOwnership: jest.fn(async () => {}),
+  quoteChapteredCourse: jest.fn(),
+}));
+
+jest.mock('../../src/services/byeMoneyPurchaseService', () => ({
+  confirmPurchase: jest.fn(async () => ({ httpStatus: 200, response: { status: 'granted' } })),
+}));
+
+const stock = require('../../src/services/stockReservation');
+const chapterCatalog = require('../../src/services/chapterCatalog');
+const { confirmPurchase } = require('../../src/services/byeMoneyPurchaseService');
+const postexQuote = require('../../src/services/postexShippingQuote');
+const couponServiceFactory = require('../../src/api/coupon/services/coupon');
+const reservationService = require('../../src/services/cartReservationService');
+const byeMoneyCartService = require('../../src/services/byeMoneyCartService');
+const integrationController = require('../../src/api/integration/controllers/integration');
+const integrationRoutes = require('../../src/api/integration/routes/integration');
+
+const SET_ID = '11111111-1111-4111-8111-111111111111';
+const OTHER_SET_ID = '99999999-9999-4999-8999-999999999999';
+const VARIANT_ID = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
+const CHAPTER_ID = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb';
+
+const FUTURE_EXPIRY = () => new Date(Date.now() + 25 * 60 * 1000).toISOString();
+
+function makeBuyer(overrides = {}) {
+  return {
+    id: 7,
+    documentId: 'buyer-doc-1',
+    confirmed: true,
+    blocked: false,
+    is_foreigner: false,
+    courses: [],
+    address: {
+      postalCode: '1234567890',
+      fullAddress: 'تهران، خیابان ولیعصر، پلاک ۱۰، واحد ۲',
+      recipientName: 'مریم رضایی',
+      recipientPhone: '09120000000',
+      cityLink: {
+        documentId: 'city-tehran',
+        name: 'تهران',
+        province: { name: 'تهران' },
+      },
+    },
+    ...overrides,
+  };
+}
+
+function makeProduct(docId, origin, overrides = {}) {
+  return {
+    id: 100,
+    documentId: docId,
+    slug: docId,
+    title: `کالای ${docId}`,
+    price: 200,
+    discountPercent: 0,
+    purchasePrice: 500000,
+    purchasePriceCurrency: 'IRR',
+    isAvailable: true,
+    stock: 10,
+    weight: 300,
+    boxTypeId: 4,
+    isFragile: false,
+    shippingOrigin: origin,
+    ...overrides,
+  };
+}
+
+const ORIGIN_TABRIZ = { originId: 'tabriz', displayName: 'تبریز', city: { externalId: 74, name: 'تبریز' } };
+const ORIGIN_RAMSAR = { originId: 'ramsar', displayName: 'رامسر', city: { externalId: 573, name: 'رامسر' } };
+
+function makeDb({ buyer = makeBuyer(), coupons = [], settings = { costMode: 'fixed', fixedAmountInNoor: 40, freeShippingThresholdInNoor: null, rialPerNoorForShipping: 10000 } } = {}) {
+  const sets = new Map();
+  const members = new Map();
+  const carts = new Map();
+  const couponRows = coupons.map((c, idx) => ({ id: idx + 1, usedCount: 0, isActive: true, ...c }));
+  let nextCartId = 1;
+
+  const cloneTableRow = (row) => (row ? { ...row } : null);
+
+  function tableApi(tableName, state) {
+    return {
+      where(criteria) {
+        return {
+          forUpdate() {
+            return {
+              first: async () => {
+                if (tableName === reservationService.SETS_TABLE) {
+                  return cloneTableRow(state.sets.get(criteria.reservation_set_id));
+                }
+                return null;
+              },
+            };
+          },
+          first: async () => {
+            if (tableName === reservationService.SETS_TABLE) {
+              return cloneTableRow(state.sets.get(criteria.reservation_set_id));
+            }
+            return null;
+          },
+          orderBy: async () => {
+            if (tableName === reservationService.MEMBERS_TABLE) {
+              return [...state.members.values()]
+                .filter((m) => m.reservation_set_id === criteria.reservation_set_id)
+                .sort((a, b) => (a.reservation_id < b.reservation_id ? -1 : 1));
+            }
+            return [];
+          },
+          update: async (patch) => {
+            if (tableName === reservationService.SETS_TABLE) {
+              const existing = state.sets.get(criteria.reservation_set_id);
+              if (existing) state.sets.set(criteria.reservation_set_id, { ...existing, ...patch });
+            }
+          },
+        };
+      },
+      whereRaw() {
+        return {
+          orderBy: () => ({
+            forUpdate: () => ({
+              select: async () => [{ id: 1 }],
+            }),
+          }),
+        };
+      },
+      insert: async (data) => {
+        if (tableName === reservationService.SETS_TABLE) {
+          state.sets.set(data.reservation_set_id, { ...data });
+        } else if (tableName === reservationService.MEMBERS_TABLE) {
+          const rows = Array.isArray(data) ? data : [data];
+          for (const row of rows) state.members.set(row.reservation_id, { ...row });
+        }
+      },
+    };
+  }
+
+  const liveState = { sets, members, carts, couponRows };
+  const snapshotState = (s) => ({
+    sets: new Map([...s.sets.entries()].map(([k, v]) => [k, { ...v }])),
+    members: new Map([...s.members.entries()].map(([k, v]) => [k, { ...v }])),
+    carts: new Map([...s.carts.entries()].map(([k, v]) => [k, { ...v }])),
+    couponRows: s.couponRows.map((c) => ({ ...c })),
+  });
+
+  const makeTrx = (state) => Object.assign((tbl) => tableApi(tbl, state), { raw: jest.fn(async () => {}) });
+
+  let activeState = liveState;
+  const query = (uid) => {
+    if (uid === 'plugin::users-permissions.user') {
+      return { findOne: async () => buyer };
+    }
+    if (uid === 'api::shipping-setting.shipping-setting') {
+      return { findOne: async () => settings };
+    }
+    if (uid === 'api::city.city') {
+      return { findOne: async () => ({ externalId: 1 }) };
+    }
+    if (uid === 'api::coupon.coupon') {
+      return {
+        findMany: async ({ where }) => {
+          const code = String(where?.code?.$eqi || '').toLowerCase();
+          return activeState.couponRows.filter((c) => String(c.code || '').toLowerCase() === code);
+        },
+        findOne: async ({ where }) => {
+          const code = String(where?.code?.$eqi || '').toLowerCase();
+          return activeState.couponRows.find((c) => String(c.code || '').toLowerCase() === code) || null;
+        },
+        update: async ({ where, data }) => {
+          const idx = activeState.couponRows.findIndex((c) => c.id === where.id);
+          if (idx >= 0) {
+            activeState.couponRows[idx] = { ...activeState.couponRows[idx], ...data };
+            return activeState.couponRows[idx];
+          }
+          return null;
+        },
+      };
+    }
+    if (uid === 'api::byemoney-cart.byemoney-cart') {
+      return {
+        findOne: async ({ where }) => [...activeState.carts.values()].find((c) => c.cartId === where.cartId) || null,
+        findMany: async ({ where }) => {
+          const ids = where?.cartId?.$in || [];
+          return [...activeState.carts.values()].filter((c) => ids.includes(c.cartId));
+        },
+        create: async ({ data }) => {
+          const row = { id: nextCartId++, ...data };
+          activeState.carts.set(row.cartId, row);
+          return row;
+        },
+        update: async ({ where, data }) => {
+          const entry = [...activeState.carts.values()].find((c) => c.id === where.id);
+          if (entry) activeState.carts.set(entry.cartId, { ...entry, ...data });
+        },
+      };
+    }
+    return { findOne: async () => null, findMany: async () => [] };
+  };
+
+  const couponService = couponServiceFactory({
+    strapi: {
+      contentType: () => ({}),
+      documents: () => ({
+        findMany: async ({ filters }) => {
+          const code = String(filters?.code?.$eqi || '').toLowerCase();
+          return activeState.couponRows.filter((c) => String(c.code || '').toLowerCase() === code);
+        },
+      }),
+    },
+  });
+
+  const strapi = {
+    log: { warn: jest.fn(), error: jest.fn(), info: jest.fn() },
+    db: {
+      metadata: {
+        get: () => ({ tableName: 'coupons', attributes: { code: { columnName: 'code' } } }),
+      },
+      connection: Object.assign((tbl) => tableApi(tbl, liveState), { raw: jest.fn(async () => {}) }),
+      transaction: async (cb) => {
+        const backup = snapshotState(liveState);
+        activeState = liveState;
+        try {
+          return await cb({ trx: makeTrx(liveState) });
+        } catch (err) {
+          // Simulate PostgreSQL rollback in unit tests.
+          liveState.sets.clear();
+          backup.sets.forEach((v, k) => liveState.sets.set(k, v));
+          liveState.members.clear();
+          backup.members.forEach((v, k) => liveState.members.set(k, v));
+          liveState.carts.clear();
+          backup.carts.forEach((v, k) => liveState.carts.set(k, v));
+          liveState.couponRows.length = 0;
+          backup.couponRows.forEach((c) => liveState.couponRows.push(c));
+          throw err;
+        }
+      },
+      query,
+    },
+    service: (uid) => (uid === 'api::coupon.coupon' ? couponService : null),
+  };
+
+  return { strapi, state: liveState };
+}
+
+describe('cartReservationService (I17 / MO-03)', () => {
+  const originalFetch = global.fetch;
+
+  beforeEach(() => {
+    jest.clearAllMocks();
+    postexQuote.resetCityCacheForTests();
+    delete process.env.POSTEX_API_KEY;
+  });
+
+  afterEach(() => {
+    global.fetch = originalFetch;
+    delete process.env.POSTEX_API_KEY;
+  });
+
+  test('routes single-origin + digital to Cart and multi-origin + digital to Batch with no private fields in preview', async () => {
+    const pTabriz = makeProduct('p-tabriz', ORIGIN_TABRIZ, { price: 100 });
+    const pRamsar = makeProduct('p-ramsar', ORIGIN_RAMSAR, { price: 200 });
+    stock.assertPublished.mockImplementation(async (_s, item) => (item.externalId === 'p-tabriz' ? pTabriz : pRamsar));
+    chapterCatalog.resolveItem.mockResolvedValue({
+      type: 'course',
+      parentExternalId: null,
+      course: { id: 30, documentId: 'c-1', slug: 'c-1', title: 'دوره ۱', price: 300 },
+      chapter: null,
+    });
+
+    const { strapi } = makeDb();
+
+    const single = await reservationService.preview(strapi, {
+      buyerExternalUserId: 'buyer-doc-1',
+      items: [
+        { type: 'product', externalId: 'p-tabriz', quantity: 1 },
+        { type: 'course', externalId: 'c-1', quantity: 1 },
+      ],
+      couponCode: null,
+    });
+    expect(single.route).toBe('Cart');
+    expect(single.quote.groups.map((g) => g.groupKey)).toEqual(['origin:tabriz', 'digital']);
+
+    const multi = await reservationService.preview(strapi, {
+      buyerExternalUserId: 'buyer-doc-1',
+      items: [
+        { type: 'product', externalId: 'p-tabriz', quantity: 1 },
+        { type: 'course', externalId: 'c-1', quantity: 1 },
+        { type: 'product', externalId: 'p-ramsar', quantity: 1 },
+      ],
+      couponCode: null,
+    });
+    expect(multi.route).toBe('Batch');
+    expect(multi.quote.groups.map((g) => g.groupKey)).toEqual(['origin:ramsar', 'origin:tabriz', 'digital']);
+    expect(multi.quote.totals).toEqual({
+      originalTotalInNoor: 600,
+      itemDiscountInNoor: 0,
+      couponDiscountInNoor: 0,
+      shippingAmountInNoor: 80,
+      priceInNoor: 680,
+    });
+
+    // Ensure digital group has null shipping fields and zero shipping cost.
+    const digital = multi.quote.groups.find((g) => g.groupKey === 'digital');
+    expect(digital.shippingOriginId).toBeNull();
+    expect(digital.shippingOriginLabel).toBeNull();
+    expect(digital.shippingRuleLabel).toBeNull();
+    expect(digital.totals.shippingAmountInNoor).toBe(0);
+
+    // Ensure no internal costs or parcel data leak into Preview.
+    for (const g of multi.quote.groups) {
+      expect(g.shippingOriginCityId).toBeUndefined();
+      expect(g.estimatedCarrierCostIrr).toBeUndefined();
+      for (const line of g.items) {
+        expect(line.unitSupplyCostAmount).toBeUndefined();
+        expect(line.parcel).toBeUndefined();
+      }
+    }
+  });
+
+  test('rejects missing origin with 409 ORIGIN_INVALID', async () => {
+    stock.assertPublished.mockResolvedValue(makeProduct('p-no-origin', null));
+    const { strapi } = makeDb();
+
+    await expect(reservationService.preview(strapi, {
+      buyerExternalUserId: 'buyer-doc-1',
+      items: [{ type: 'product', externalId: 'p-no-origin', quantity: 1 }],
+      couponCode: null,
+    })).rejects.toMatchObject({
+      status: 409,
+      code: 'ORIGIN_INVALID',
+      lines: [{ type: 'product', externalId: 'p-no-origin', reason: 'ORIGIN_INVALID' }],
+    });
+  });
+
+  test('validates coupon once across all items, allocates accurately, caps at item total, and never discounts shipping', async () => {
+    const pTabriz = makeProduct('p-tabriz', ORIGIN_TABRIZ, { price: 105, discountPercent: 0 });
+    const pRamsar = makeProduct('p-ramsar', ORIGIN_RAMSAR, { price: 105, discountPercent: 0 });
+    stock.assertPublished.mockImplementation(async (_s, item) => (item.externalId === 'p-tabriz' ? pTabriz : pRamsar));
+
+    // 1) Percentage general coupon: 10% on 210 = 21 (not 10 + 10 = 20), shipping untouched.
+    const { strapi: s1 } = makeDb({
+      coupons: [{ code: 'ALL10', discountType: 'percentage', discountValue: 10, appliesToAllProducts: true, maxUsage: 5 }],
+      settings: { costMode: 'fixed', fixedAmountInNoor: 50, freeShippingThresholdInNoor: null, rialPerNoorForShipping: 10000 },
+    });
+    const validateSpy = jest.spyOn(s1.service('api::coupon.coupon'), 'validateAndCalculate');
+
+    const r1 = await reservationService.preview(s1, {
+      buyerExternalUserId: 'buyer-doc-1',
+      items: [
+        { type: 'product', externalId: 'p-tabriz', quantity: 1 },
+        { type: 'product', externalId: 'p-ramsar', quantity: 1 },
+      ],
+      couponCode: '  all10 ',
+    });
+    expect(validateSpy).toHaveBeenCalledTimes(1);
+    expect(r1.quote.couponCode).toBe('ALL10');
+    expect(r1.quote.totals.couponDiscountInNoor).toBe(21);
+    expect(r1.quote.totals.shippingAmountInNoor).toBe(100);
+    expect(r1.quote.totals.priceInNoor).toBe(210 - 21 + 100);
+    expect(r1.quote.groups.reduce((s, g) => s + g.totals.couponDiscountInNoor, 0)).toBe(21);
+
+    // 2) Fixed coupon larger than items (999 > 210): capped at 210, shipping (100) still fully charged!
+    const { strapi: s2 } = makeDb({
+      coupons: [{ code: 'BIG', discountType: 'fixed', discountValue: 999, appliesToAllProducts: true }],
+      settings: { costMode: 'fixed', fixedAmountInNoor: 50, freeShippingThresholdInNoor: null, rialPerNoorForShipping: 10000 },
+    });
+    const r2 = await reservationService.preview(s2, {
+      buyerExternalUserId: 'buyer-doc-1',
+      items: [
+        { type: 'product', externalId: 'p-tabriz', quantity: 1 },
+        { type: 'product', externalId: 'p-ramsar', quantity: 1 },
+      ],
+      couponCode: 'BIG',
+    });
+    expect(r2.quote.totals.couponDiscountInNoor).toBe(210);
+    expect(r2.quote.totals.shippingAmountInNoor).toBe(100);
+    expect(r2.quote.totals.priceInNoor).toBe(100);
+
+    // 3) minOrderAmount excludes shipping (items = 210, shipping = 100, min = 250 -> invalid).
+    const { strapi: s3 } = makeDb({
+      coupons: [{ code: 'MIN250', discountType: 'fixed', discountValue: 20, appliesToAllProducts: true, minOrderAmount: 250 }],
+      settings: { costMode: 'fixed', fixedAmountInNoor: 50, freeShippingThresholdInNoor: null, rialPerNoorForShipping: 10000 },
+    });
+    await expect(reservationService.preview(s3, {
+      buyerExternalUserId: 'buyer-doc-1',
+      items: [
+        { type: 'product', externalId: 'p-tabriz', quantity: 1 },
+        { type: 'product', externalId: 'p-ramsar', quantity: 1 },
+      ],
+      couponCode: 'MIN250',
+    })).rejects.toMatchObject({ status: 409, code: 'COUPON_INVALID' });
+  });
+
+  test('applies free shipping threshold independently per origin in fixed mode', async () => {
+    const pTabriz = makeProduct('p-tabriz', ORIGIN_TABRIZ, { price: 300 });
+    const pRamsar = makeProduct('p-ramsar', ORIGIN_RAMSAR, { price: 100 });
+    stock.assertPublished.mockImplementation(async (_s, item) => (item.externalId === 'p-tabriz' ? pTabriz : pRamsar));
+
+    const { strapi } = makeDb({
+      settings: { costMode: 'fixed', fixedAmountInNoor: 50, freeShippingThresholdInNoor: 250, rialPerNoorForShipping: 10000 },
+    });
+    const res = await reservationService.preview(strapi, {
+      buyerExternalUserId: 'buyer-doc-1',
+      items: [
+        { type: 'product', externalId: 'p-tabriz', quantity: 1 },
+        { type: 'product', externalId: 'p-ramsar', quantity: 1 },
+      ],
+      couponCode: null,
+    });
+    const tabriz = res.quote.groups.find((g) => g.groupKey === 'origin:tabriz');
+    const ramsar = res.quote.groups.find((g) => g.groupKey === 'origin:ramsar');
+    expect(tabriz.totals.shippingAmountInNoor).toBe(0);
+    expect(tabriz.shippingRuleLabel).toBe('ارسال رایگان');
+    expect(ramsar.totals.shippingAmountInNoor).toBe(50);
+    expect(ramsar.shippingRuleLabel).toBe('ارسال ثابت داخلی');
+    expect(res.quote.totals.shippingAmountInNoor).toBe(50);
+  });
+
+  test('quotes Postex independently per origin outside lock and aborts on fingerprint drift without reserving or consuming coupon', async () => {
+    process.env.POSTEX_API_KEY = 'test-key';
+    const pTabriz = makeProduct('p-tabriz', ORIGIN_TABRIZ, { price: 100 });
+    const pRamsar = makeProduct('p-ramsar', ORIGIN_RAMSAR, { price: 100 });
+    stock.assertPublished.mockImplementation(async (_s, item) => (item.externalId === 'p-tabriz' ? pTabriz : pRamsar));
+
+    global.fetch = jest.fn(async (_url, opts) => {
+      const body = JSON.parse(opts.body);
+      const cost = body.from_city_code === 74 ? 200000 : 350000;
+      return { ok: true, text: async () => JSON.stringify({ total_cost: cost }) };
+    });
+
+    const { strapi, state } = makeDb({
+      coupons: [{ code: 'POSTEX10', discountType: 'percentage', discountValue: 10, appliesToAllProducts: true }],
+      settings: { costMode: 'postex', rialPerNoorForShipping: 10000 },
+    });
+
+    const prepared = await reservationService.prepare(strapi, {
+      reservationSetId: SET_ID,
+      buyerExternalUserId: 'buyer-doc-1',
+      items: [
+        { type: 'product', externalId: 'p-tabriz', quantity: 1 },
+        { type: 'product', externalId: 'p-ramsar', quantity: 1 },
+      ],
+      couponCode: 'POSTEX10',
+      expiresAtUtc: FUTURE_EXPIRY(),
+    });
+    expect(global.fetch).toHaveBeenCalledTimes(2);
+    expect(prepared.quote.totals.shippingAmountInNoor).toBe(55);
+    expect(prepared.details.map((d) => d.estimatedCarrierCostIrr)).toEqual([350000, 200000]);
+    expect(state.couponRows[0].usedCount).toBe(1);
+
+    // Drift during Postex quote -> rollback with zero reserve and zero coupon consume.
+    stock.reserve.mockClear();
+    global.fetch = jest.fn(async () => {
+      pTabriz.price = 999;
+      return { ok: true, text: async () => JSON.stringify({ total_cost: 200000 }) };
+    });
+    await expect(reservationService.prepare(strapi, {
+      reservationSetId: OTHER_SET_ID,
+      buyerExternalUserId: 'buyer-doc-1',
+      items: [{ type: 'product', externalId: 'p-tabriz', quantity: 1 }],
+      couponCode: 'POSTEX10',
+      expiresAtUtc: FUTURE_EXPIRY(),
+    })).rejects.toMatchObject({ status: 409, code: 'BATCH_CONFLICT' });
+    expect(stock.reserve).not.toHaveBeenCalled();
+    expect(state.couponRows[0].usedCount).toBe(1);
+  });
+
+  test('handles prepare idempotency, check without coupon re-eval, commit after expiry, release once, and blocks legacy single-cart transition', async () => {
+    const pTabriz = makeProduct('p-tabriz', ORIGIN_TABRIZ, { price: 100 });
+    const pRamsar = makeProduct('p-ramsar', ORIGIN_RAMSAR, { price: 200 });
+    stock.assertPublished.mockImplementation(async (_s, item) => (item.externalId === 'p-tabriz' ? pTabriz : pRamsar));
+    chapterCatalog.resolveItem.mockResolvedValue({
+      type: 'course_chapter',
+      parentExternalId: 'course-parent',
+      course: { id: 10, documentId: 'course-parent', slug: 'parent', title: 'دوره والد', isChaptered: true },
+      chapter: { id: 11, integrationId: CHAPTER_ID, title: 'فصل ۱', price: 50 },
+    });
+
+    const { strapi, state } = makeDb({
+      coupons: [{ code: 'ONCE', discountType: 'fixed', discountValue: 30, appliesToAllProducts: true, maxUsage: 1 }],
+    });
+
+    const req = {
+      reservationSetId: SET_ID,
+      buyerExternalUserId: 'buyer-doc-1',
+      items: [
+        { type: 'product', externalId: 'p-tabriz', quantity: 1 },
+        { type: 'product', externalId: 'p-ramsar', quantity: 1 },
+        { type: 'course_chapter', externalId: CHAPTER_ID, quantity: 1 },
+      ],
+      couponCode: 'once',
+      expiresAtUtc: FUTURE_EXPIRY(),
+    };
+
+    const first = await reservationService.prepare(strapi, req);
+    const replay = await reservationService.prepare(strapi, req);
+    expect(replay).toEqual(first);
+    expect(state.couponRows[0].usedCount).toBe(1);
+    expect(stock.reserve).toHaveBeenCalledTimes(2);
+
+    // Different payload with same reservationSetId -> 409.
+    await expect(reservationService.prepare(strapi, { ...req, couponCode: null })).rejects.toMatchObject({
+      status: 409,
+      code: 'BATCH_CONFLICT',
+    });
+
+    // Wrong owner -> 404.
+    await expect(reservationService.check(strapi, {
+      reservationSetId: SET_ID,
+      buyerExternalUserId: 'other-buyer',
+      quoteVersion: first.quoteVersion,
+    })).rejects.toMatchObject({ status: 404, code: 'BATCH_NOT_FOUND' });
+
+    // Legacy single-cart transition MUST reject member reservation.
+    const memberCartId = first.details[0].reservationId;
+    await expect(byeMoneyCartService.transition(strapi, {
+      cartId: memberCartId,
+      buyerExternalUserId: 'buyer-doc-1',
+    }, 'release')).rejects.toMatchObject({ status: 409 });
+
+    // Check succeeds even though coupon maxUsage is now reached (no re-eval).
+    const checked = await reservationService.check(strapi, {
+      reservationSetId: SET_ID,
+      buyerExternalUserId: 'buyer-doc-1',
+      quoteVersion: first.quoteVersion,
+    });
+    expect(checked).toEqual({
+      reservationSetId: SET_ID,
+      state: 'reserved',
+      quoteVersion: first.quoteVersion,
+      expiresAtUtc: first.expiresAtUtc,
+    });
+
+    // Simulate local expiration — valid commit MUST still succeed (D21).
+    state.sets.get(SET_ID).expires_at = new Date(0);
+    const commitGroups = first.details.map((d) => ({
+      groupKey: d.groupKey,
+      reservationId: d.reservationId,
+      purchaseIds: [require('node:crypto').randomUUID()],
+    }));
+    const committed = await reservationService.commit(strapi, {
+      reservationSetId: SET_ID,
+      buyerExternalUserId: 'buyer-doc-1',
+      quoteVersion: first.quoteVersion,
+      groups: commitGroups,
+    });
+    expect(committed).toEqual({ reservationSetId: SET_ID, state: 'committed' });
+    expect(confirmPurchase).toHaveBeenCalledTimes(1);
+
+    // Idempotent commit replay succeeds without double-granting.
+    const commitReplay = await reservationService.commit(strapi, {
+      reservationSetId: SET_ID,
+      buyerExternalUserId: 'buyer-doc-1',
+      quoteVersion: first.quoteVersion,
+      groups: [...commitGroups].reverse(),
+    });
+    expect(commitReplay).toEqual({ reservationSetId: SET_ID, state: 'committed' });
+    expect(confirmPurchase).toHaveBeenCalledTimes(1);
+
+    // Release after commit -> 409.
+    await expect(reservationService.release(strapi, {
+      reservationSetId: SET_ID,
+      buyerExternalUserId: 'buyer-doc-1',
+    })).rejects.toMatchObject({ status: 409, code: 'BATCH_CONFLICT' });
+  });
+
+  test('supports pre-prepare release tombstone and idempotent release returning coupon once', async () => {
+    const { strapi, state } = makeDb({
+      coupons: [{ code: 'REL', discountType: 'fixed', discountValue: 10, appliesToAllProducts: true, maxUsage: 1 }],
+    });
+    stock.assertPublished.mockResolvedValue(makeProduct('p-tabriz', ORIGIN_TABRIZ, { price: 100 }));
+
+    // 1) Pre-prepare release blocks late prepare.
+    const releasedEarly = await reservationService.release(strapi, {
+      reservationSetId: SET_ID,
+      buyerExternalUserId: 'buyer-doc-1',
+    });
+    expect(releasedEarly).toEqual({ reservationSetId: SET_ID, state: 'released' });
+    await expect(reservationService.prepare(strapi, {
+      reservationSetId: SET_ID,
+      buyerExternalUserId: 'buyer-doc-1',
+      items: [{ type: 'product', externalId: 'p-tabriz', quantity: 1 }],
+      couponCode: 'REL',
+      expiresAtUtc: FUTURE_EXPIRY(),
+    })).rejects.toMatchObject({ status: 409, code: 'BATCH_CONFLICT' });
+    expect(state.couponRows[0].usedCount).toBe(0);
+
+    // 2) Normal prepare -> release -> release decrements coupon exactly once.
+    await reservationService.prepare(strapi, {
+      reservationSetId: OTHER_SET_ID,
+      buyerExternalUserId: 'buyer-doc-1',
+      items: [{ type: 'product', externalId: 'p-tabriz', quantity: 1 }],
+      couponCode: 'REL',
+      expiresAtUtc: FUTURE_EXPIRY(),
+    });
+    expect(state.couponRows[0].usedCount).toBe(1);
+    await reservationService.release(strapi, { reservationSetId: OTHER_SET_ID, buyerExternalUserId: 'buyer-doc-1' });
+    await reservationService.release(strapi, { reservationSetId: OTHER_SET_ID, buyerExternalUserId: 'buyer-doc-1' });
+    expect(state.couponRows[0].usedCount).toBe(0);
+    expect(stock.transition).toHaveBeenCalledTimes(1);
+  });
+
+  test('rolls back entire transaction when a second item fails in prepare', async () => {
+    const pTabriz = makeProduct('p-tabriz', ORIGIN_TABRIZ, { price: 100 });
+    stock.assertPublished.mockResolvedValue(pTabriz);
+    stock.available.mockImplementation(async (_s, extId) => (extId === 'p-bad' ? 0 : 5));
+    const { strapi, state } = makeDb({
+      coupons: [{ code: 'ROLL', discountType: 'fixed', discountValue: 10, appliesToAllProducts: true }],
+    });
+
+    await expect(reservationService.prepare(strapi, {
+      reservationSetId: SET_ID,
+      buyerExternalUserId: 'buyer-doc-1',
+      items: [
+        { type: 'product', externalId: 'p-tabriz', quantity: 1 },
+        { type: 'product', externalId: 'p-bad', quantity: 1 },
+      ],
+      couponCode: 'ROLL',
+      expiresAtUtc: FUTURE_EXPIRY(),
+    })).rejects.toMatchObject({ status: 409, code: 'STOCK_UNAVAILABLE' });
+
+    expect(state.sets.size).toBe(0);
+    expect(state.members.size).toBe(0);
+    expect(state.carts.size).toBe(0);
+    expect(state.couponRows[0].usedCount).toBe(0);
+  });
+
+  test('rejects forbidden identity/status fields and numeric product IDs', async () => {
+    const { strapi } = makeDb();
+    await expect(reservationService.preview(strapi, {
+      buyerExternalUserId: 'buyer-doc-1',
+      items: [{ type: 'product', externalId: 'p-1', quantity: 1 }],
+      couponCode: null,
+      status: 'paid',
+    })).rejects.toMatchObject({ status: 400, code: 'BATCH_INVALID' });
+
+    await expect(reservationService.preview(strapi, {
+      buyerExternalUserId: 'buyer-doc-1',
+      items: [{ type: 'product', externalId: '42', quantity: 1 }],
+      couponCode: null,
+    })).rejects.toMatchObject({ status: 400, code: 'BATCH_INVALID' });
+
+    // Variant ID works cleanly with parentExternalId.
+    stock.assertPublished.mockResolvedValue(
+      makeProduct(VARIANT_ID, ORIGIN_TABRIZ, {
+        parentDocumentId: 'parent-prod',
+        variantIntegrationId: VARIANT_ID,
+        price: 150,
+      }),
+    );
+    const variantRes = await reservationService.preview(strapi, {
+      buyerExternalUserId: 'buyer-doc-1',
+      items: [{ type: 'product', externalId: VARIANT_ID.toUpperCase(), quantity: 2 }],
+      couponCode: null,
+    });
+    expect(variantRes.quote.groups[0].items[0]).toMatchObject({
+      externalId: VARIANT_ID,
+      parentExternalId: 'parent-prod',
+      quantity: 2,
+      basePriceInNoor: 150,
+      priceInNoor: 300,
+    });
+  });
+
+  test('integration routes protect all I17 endpoints with I03 policy and controller blocks unsafe legacy mutations', async () => {
+    const expectedPaths = [
+      '/integrations/byemoney/v1/cart-reservations/preview',
+      '/integrations/byemoney/v1/cart-reservations/prepare',
+      '/integrations/byemoney/v1/cart-reservations/:reservationSetId/check',
+      '/integrations/byemoney/v1/cart-reservations/:reservationSetId/commit',
+      '/integrations/byemoney/v1/cart-reservations/:reservationSetId/release',
+    ];
+    for (const path of expectedPaths) {
+      const route = integrationRoutes.routes.find((r) => r.path === path && r.method === 'POST');
+      expect(route).toBeDefined();
+      expect(route.config.auth).toBe(false);
+      expect(route.config.policies).toContain('global::is-service-authenticated');
+    }
+
+    global.strapi = {
+      plugin: () => ({
+        service: () => ({
+          getToken: async () => ({ documentId: 'buyer-doc-1' }),
+        }),
+      }),
+    };
+
+    // Legacy /course-carts/batch* routes and controller actions must be removed.
+    const legacyPaths = integrationRoutes.routes
+      .map((r) => r.path)
+      .filter((p) => p.includes('/course-carts/batch'));
+    expect(legacyPaths).toEqual([]);
+    expect(integrationController.previewBatchCart).toBeUndefined();
+    expect(integrationController.createBatchCart).toBeUndefined();
+    expect(integrationController.getActiveBatchCart).toBeUndefined();
+    expect(integrationController.getBatchCart).toBeUndefined();
+    expect(integrationController.patchBatchCart).toBeUndefined();
+
+    // Mismatched reservationSetId in body vs path rejected with 400.
+    const ctxMismatch = {
+      params: { reservationSetId: SET_ID },
+      request: { body: { reservationSetId: OTHER_SET_ID, buyerExternalUserId: 'buyer-doc-1' } },
+      set: jest.fn(),
+    };
+    await integrationController.releaseReservationSet(ctxMismatch);
+    expect(ctxMismatch.status).toBe(400);
+    expect(ctxMismatch.body.code).toBe('BATCH_INVALID');
+  });
+});
