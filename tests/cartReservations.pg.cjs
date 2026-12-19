@@ -325,6 +325,7 @@ test('رزرو چندمبدأیی I17 روی PostgreSQL واقعی', {
       const commitGroups = prepared.details.map((d) => ({
         groupKey: d.groupKey,
         reservationId: d.reservationId,
+        cartId: randomUUID(),
         purchaseIds: [randomUUID()],
       }));
       await reservationService.commit(strapi, {
@@ -398,6 +399,7 @@ test('رزرو چندمبدأیی I17 روی PostgreSQL واقعی', {
       const commitGroups = prepared.details.map((d) => ({
         groupKey: d.groupKey,
         reservationId: d.reservationId,
+        cartId: randomUUID(),
         purchaseIds: [randomUUID()],
       }));
       const race = await Promise.allSettled([

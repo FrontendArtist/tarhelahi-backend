@@ -28,6 +28,7 @@ const chapterCatalog = require('../../src/services/chapterCatalog');
 const { confirmPurchase } = require('../../src/services/byeMoneyPurchaseService');
 const postexQuote = require('../../src/services/postexShippingQuote');
 const couponServiceFactory = require('../../src/api/coupon/services/coupon');
+const notificationServiceFactory = require('../../src/api/notification/services/notification');
 const reservationService = require('../../src/services/cartReservationService');
 const byeMoneyCartService = require('../../src/services/byeMoneyCartService');
 const integrationController = require('../../src/api/integration/controllers/integration');
@@ -225,6 +226,9 @@ function makeDb({ buyer = makeBuyer(), coupons = [], settings = { costMode: 'fix
     },
   });
 
+  const notifyByeMoneyCartCommitted = jest.fn(async () => ({ status: 'ok' }));
+  const notificationService = { notifyByeMoneyCartCommitted };
+
   const strapi = {
     log: { warn: jest.fn(), error: jest.fn(), info: jest.fn() },
     db: {
@@ -252,10 +256,14 @@ function makeDb({ buyer = makeBuyer(), coupons = [], settings = { costMode: 'fix
       },
       query,
     },
-    service: (uid) => (uid === 'api::coupon.coupon' ? couponService : null),
+    service: (uid) => {
+      if (uid === 'api::coupon.coupon') return couponService;
+      if (uid === 'api::notification.notification') return notificationService;
+      return null;
+    },
   };
 
-  return { strapi, state: liveState };
+  return { strapi, state: liveState, notifyByeMoneyCartCommitted };
 }
 
 describe('cartReservationService (I17 / MO-03)', () => {
@@ -492,7 +500,7 @@ describe('cartReservationService (I17 / MO-03)', () => {
       chapter: { id: 11, integrationId: CHAPTER_ID, title: 'فصل ۱', price: 50 },
     });
 
-    const { strapi, state } = makeDb({
+    const { strapi, state, notifyByeMoneyCartCommitted } = makeDb({
       coupons: [{ code: 'ONCE', discountType: 'fixed', discountValue: 30, appliesToAllProducts: true, maxUsage: 1 }],
     });
 
@@ -552,6 +560,7 @@ describe('cartReservationService (I17 / MO-03)', () => {
     const commitGroups = first.details.map((d) => ({
       groupKey: d.groupKey,
       reservationId: d.reservationId,
+      cartId: require('node:crypto').randomUUID(),
       purchaseIds: [require('node:crypto').randomUUID()],
     }));
     const committed = await reservationService.commit(strapi, {
@@ -563,6 +572,29 @@ describe('cartReservationService (I17 / MO-03)', () => {
     expect(committed).toEqual({ reservationSetId: SET_ID, state: 'committed' });
     expect(confirmPurchase).toHaveBeenCalledTimes(1);
 
+    // commit_fingerprint stores cartId separately from reservationId.
+    const savedCommitFp = JSON.parse(state.sets.get(SET_ID).commit_fingerprint);
+    for (const g of commitGroups) {
+      const savedGroup = savedCommitFp.groups.find((sg) => sg.groupKey === g.groupKey);
+      expect(savedGroup.cartId).toBe(g.cartId);
+      expect(savedGroup.reservationId).toBe(g.reservationId);
+      expect(savedGroup.cartId).not.toBe(savedGroup.reservationId);
+    }
+
+    // Notifications must use ByeMoney cartId, not Strapi reservationId.
+    expect(notifyByeMoneyCartCommitted).toHaveBeenCalledTimes(commitGroups.length);
+    for (const g of commitGroups) {
+      expect(notifyByeMoneyCartCommitted).toHaveBeenCalledWith(expect.objectContaining({
+        cartId: g.cartId,
+        buyerExternalUserId: 'buyer-doc-1',
+      }));
+    }
+
+    // Stock transitions and cart locks still use reservationId only.
+    for (const g of commitGroups.filter((grp) => grp.groupKey !== 'digital')) {
+      expect(stock.transition).toHaveBeenCalledWith(strapi, expect.anything(), g.reservationId, 'commit');
+    }
+
     // Idempotent commit replay succeeds without double-granting.
     const commitReplay = await reservationService.commit(strapi, {
       reservationSetId: SET_ID,
@@ -572,6 +604,17 @@ describe('cartReservationService (I17 / MO-03)', () => {
     });
     expect(commitReplay).toEqual({ reservationSetId: SET_ID, state: 'committed' });
     expect(confirmPurchase).toHaveBeenCalledTimes(1);
+
+    // Replay with a different cartId MUST conflict (409 BATCH_CONFLICT).
+    const mutatedGroups = commitGroups.map((g, idx) => (
+      idx === 0 ? { ...g, cartId: require('node:crypto').randomUUID() } : g
+    ));
+    await expect(reservationService.commit(strapi, {
+      reservationSetId: SET_ID,
+      buyerExternalUserId: 'buyer-doc-1',
+      quoteVersion: first.quoteVersion,
+      groups: mutatedGroups,
+    })).rejects.toMatchObject({ status: 409, code: 'BATCH_CONFLICT' });
 
     // Release after commit -> 409.
     await expect(reservationService.release(strapi, {
@@ -584,7 +627,9 @@ describe('cartReservationService (I17 / MO-03)', () => {
     const { strapi, state } = makeDb({
       coupons: [{ code: 'REL', discountType: 'fixed', discountValue: 10, appliesToAllProducts: true, maxUsage: 1 }],
     });
-    stock.assertPublished.mockResolvedValue(makeProduct('p-tabriz', ORIGIN_TABRIZ, { price: 100 }));
+    const pTabriz = makeProduct('p-tabriz', ORIGIN_TABRIZ, { price: 100 });
+    const pRamsar = makeProduct('p-ramsar', ORIGIN_RAMSAR, { price: 200 });
+    stock.assertPublished.mockImplementation(async (_s, item) => (item.externalId === 'p-tabriz' ? pTabriz : pRamsar));
 
     // 1) Pre-prepare release blocks late prepare.
     const releasedEarly = await reservationService.release(strapi, {
@@ -601,11 +646,14 @@ describe('cartReservationService (I17 / MO-03)', () => {
     })).rejects.toMatchObject({ status: 409, code: 'BATCH_CONFLICT' });
     expect(state.couponRows[0].usedCount).toBe(0);
 
-    // 2) Normal prepare -> release -> release decrements coupon exactly once.
+    // 2) Normal multi-origin prepare -> release -> release decrements coupon exactly once.
     await reservationService.prepare(strapi, {
       reservationSetId: OTHER_SET_ID,
       buyerExternalUserId: 'buyer-doc-1',
-      items: [{ type: 'product', externalId: 'p-tabriz', quantity: 1 }],
+      items: [
+        { type: 'product', externalId: 'p-tabriz', quantity: 1 },
+        { type: 'product', externalId: 'p-ramsar', quantity: 1 },
+      ],
       couponCode: 'REL',
       expiresAtUtc: FUTURE_EXPIRY(),
     });
@@ -613,7 +661,7 @@ describe('cartReservationService (I17 / MO-03)', () => {
     await reservationService.release(strapi, { reservationSetId: OTHER_SET_ID, buyerExternalUserId: 'buyer-doc-1' });
     await reservationService.release(strapi, { reservationSetId: OTHER_SET_ID, buyerExternalUserId: 'buyer-doc-1' });
     expect(state.couponRows[0].usedCount).toBe(0);
-    expect(stock.transition).toHaveBeenCalledTimes(1);
+    expect(stock.transition).toHaveBeenCalledTimes(2);
   });
 
   test('rolls back entire transaction when a second item fails in prepare', async () => {
@@ -676,6 +724,165 @@ describe('cartReservationService (I17 / MO-03)', () => {
       basePriceInNoor: 150,
       priceInNoor: 300,
     });
+  });
+
+  test('MO-07: returns 409 ROUTE_CHANGED in prepare when origins drop below 2 without reserving or consuming coupon, while preview returns Cart', async () => {
+    const pTabriz = makeProduct('p-tabriz', ORIGIN_TABRIZ, { price: 100 });
+    const pRamsar = makeProduct('p-ramsar', ORIGIN_RAMSAR, { price: 200 });
+    stock.assertPublished.mockImplementation(async (_s, item) => (item.externalId === 'p-tabriz' ? pTabriz : pRamsar));
+
+    const { strapi, state } = makeDb({
+      coupons: [{ code: 'ROUTE10', discountType: 'fixed', discountValue: 20, appliesToAllProducts: true, maxUsage: 1 }],
+    });
+
+    const items = [
+      { type: 'product', externalId: 'p-tabriz', quantity: 1 },
+      { type: 'product', externalId: 'p-ramsar', quantity: 1 },
+    ];
+
+    const previewBefore = await reservationService.preview(strapi, {
+      buyerExternalUserId: 'buyer-doc-1',
+      items,
+      couponCode: 'ROUTE10',
+    });
+    expect(previewBefore.route).toBe('Batch');
+
+    // Origin of second product changes to match the first -> now only 1 physical origin.
+    pRamsar.shippingOrigin = ORIGIN_TABRIZ;
+
+    const previewAfter = await reservationService.preview(strapi, {
+      buyerExternalUserId: 'buyer-doc-1',
+      items,
+      couponCode: 'ROUTE10',
+    });
+    expect(previewAfter.route).toBe('Cart');
+
+    stock.reserve.mockClear();
+    await expect(reservationService.prepare(strapi, {
+      reservationSetId: SET_ID,
+      buyerExternalUserId: 'buyer-doc-1',
+      items,
+      couponCode: 'ROUTE10',
+      expiresAtUtc: FUTURE_EXPIRY(),
+    })).rejects.toMatchObject({ status: 409, code: 'ROUTE_CHANGED' });
+
+    expect(stock.reserve).not.toHaveBeenCalled();
+    expect(state.sets.size).toBe(0);
+    expect(state.members.size).toBe(0);
+    expect(state.carts.size).toBe(0);
+    expect(state.couponRows[0].usedCount).toBe(0);
+  });
+
+  test('MO-07: validates missing/invalid/duplicate cartId in commit', async () => {
+    const pTabriz = makeProduct('p-tabriz', ORIGIN_TABRIZ, { price: 100 });
+    const pRamsar = makeProduct('p-ramsar', ORIGIN_RAMSAR, { price: 200 });
+    stock.assertPublished.mockImplementation(async (_s, item) => (item.externalId === 'p-tabriz' ? pTabriz : pRamsar));
+
+    const { strapi, state } = makeDb();
+    const prepared = await reservationService.prepare(strapi, {
+      reservationSetId: SET_ID,
+      buyerExternalUserId: 'buyer-doc-1',
+      items: [
+        { type: 'product', externalId: 'p-tabriz', quantity: 1 },
+        { type: 'product', externalId: 'p-ramsar', quantity: 1 },
+      ],
+      couponCode: null,
+      expiresAtUtc: FUTURE_EXPIRY(),
+    });
+
+    // Missing cartId -> 400 BATCH_INVALID
+    await expect(reservationService.commit(strapi, {
+      reservationSetId: SET_ID,
+      buyerExternalUserId: 'buyer-doc-1',
+      quoteVersion: prepared.quoteVersion,
+      groups: prepared.details.map((d) => ({
+        groupKey: d.groupKey,
+        reservationId: d.reservationId,
+        purchaseIds: [require('node:crypto').randomUUID()],
+      })),
+    })).rejects.toMatchObject({ status: 400, code: 'BATCH_INVALID' });
+
+    // Duplicate cartId across groups -> 409 BATCH_CONFLICT
+    const sharedCartId = require('node:crypto').randomUUID();
+    await expect(reservationService.commit(strapi, {
+      reservationSetId: SET_ID,
+      buyerExternalUserId: 'buyer-doc-1',
+      quoteVersion: prepared.quoteVersion,
+      groups: prepared.details.map((d) => ({
+        groupKey: d.groupKey,
+        reservationId: d.reservationId,
+        cartId: sharedCartId,
+        purchaseIds: [require('node:crypto').randomUUID()],
+      })),
+    })).rejects.toMatchObject({ status: 409, code: 'BATCH_CONFLICT' });
+
+    expect(state.sets.get(SET_ID).state).toBe('reserved');
+  });
+
+  test('MO-07: physical notification after commit links to ByeMoney cartId (/profile/orders/cart:<cartId>), not reservationId', async () => {
+    const pTabriz = makeProduct('p-tabriz', ORIGIN_TABRIZ, { price: 100 });
+    const pRamsar = makeProduct('p-ramsar', ORIGIN_RAMSAR, { price: 200 });
+    stock.assertPublished.mockImplementation(async (_s, item) => (item.externalId === 'p-tabriz' ? pTabriz : pRamsar));
+
+    const createdNotifications = [];
+    const { strapi } = makeDb();
+    const realNotificationService = notificationServiceFactory({
+      strapi: {
+        contentType: () => ({}),
+        log: strapi.log,
+        db: {
+          query: (uid) => {
+            if (uid === 'plugin::users-permissions.user') {
+              return { findOne: async () => ({ id: 7, phoneNumber: '09120000000' }) };
+            }
+            if (uid === 'api::notification.notification') {
+              return {
+                findMany: async () => [],
+                updateMany: async () => {},
+                create: async ({ data }) => {
+                  createdNotifications.push(data);
+                  return { id: createdNotifications.length, ...data };
+                },
+              };
+            }
+            return { findOne: async () => null, findMany: async () => [] };
+          },
+        },
+      },
+    });
+    const origService = strapi.service;
+    strapi.service = (uid) => (uid === 'api::notification.notification' ? realNotificationService : origService(uid));
+
+    const prepared = await reservationService.prepare(strapi, {
+      reservationSetId: SET_ID,
+      buyerExternalUserId: 'buyer-doc-1',
+      items: [
+        { type: 'product', externalId: 'p-tabriz', quantity: 1 },
+        { type: 'product', externalId: 'p-ramsar', quantity: 1 },
+      ],
+      couponCode: null,
+      expiresAtUtc: FUTURE_EXPIRY(),
+    });
+
+    const commitGroups = prepared.details.map((d) => ({
+      groupKey: d.groupKey,
+      reservationId: d.reservationId,
+      cartId: require('node:crypto').randomUUID(),
+      purchaseIds: [require('node:crypto').randomUUID()],
+    }));
+
+    await reservationService.commit(strapi, {
+      reservationSetId: SET_ID,
+      buyerExternalUserId: 'buyer-doc-1',
+      quoteVersion: prepared.quoteVersion,
+      groups: commitGroups,
+    });
+
+    expect(createdNotifications).toHaveLength(2);
+    for (const g of commitGroups) {
+      expect(createdNotifications.some((n) => n.link === `/profile/orders/cart:${g.cartId}`)).toBe(true);
+      expect(createdNotifications.some((n) => n.link === `/profile/orders/cart:${g.reservationId}`)).toBe(false);
+    }
   });
 
   test('integration routes protect all I17 endpoints with I03 policy and controller blocks unsafe legacy mutations', async () => {

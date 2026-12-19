@@ -106,7 +106,7 @@ function assertSafeMoney(value, batchId = null) {
 }
 
 function mapPricingError(error, batchId = null, groupKey = null) {
-  if (error?.code && ['BATCH_INVALID', 'BATCH_NOT_FOUND', 'BATCH_CONFLICT', 'QUOTE_CHANGED',
+  if (error?.code && ['BATCH_INVALID', 'BATCH_NOT_FOUND', 'BATCH_CONFLICT', 'ROUTE_CHANGED', 'QUOTE_CHANGED',
     'RESERVATION_EXPIRED', 'STOCK_UNAVAILABLE', 'ITEM_UNAVAILABLE', 'ORIGIN_INVALID',
     'ADDRESS_CHANGED', 'COUPON_INVALID', 'BATCH_UNAVAILABLE'].includes(error.code)) {
     if (error.batchId == null) error.batchId = batchId;
@@ -581,6 +581,12 @@ async function prepare(strapi, rawInput) {
     throw mapPricingError(error, reservationSetId);
   }
 
+  if (gate.route === 'Cart') {
+    throw createBatchError(409, 'ROUTE_CHANGED', 'انتخاب فعلی دیگر چندمبدأیی نیست. لطفاً پیش‌نمایش سبد را دوباره دریافت کنید.', {
+      batchId: reservationSetId,
+    });
+  }
+
   const quotedTotalIrrByOrigin = new Map();
   if (gate.callsPostex) {
     for (const groupGate of gate.quotedGroups) {
@@ -672,6 +678,11 @@ async function prepare(strapi, rawInput) {
 
     if (priced.internalGroupRows.length === 0) {
       throw createBatchError(400, 'BATCH_INVALID', 'هیچ قلم معتبری در سبد یافت نشد.', { batchId: reservationSetId });
+    }
+    if (priced.route !== 'Batch') {
+      throw createBatchError(409, 'ROUTE_CHANGED', 'انتخاب فعلی دیگر چندمبدأیی نیست. لطفاً پیش‌نمایش سبد را دوباره دریافت کنید.', {
+        batchId: reservationSetId,
+      });
     }
 
     const hasPhysical = allPhysicalItems.length > 0;
@@ -910,6 +921,7 @@ function validateCommitGroups(snapshot, rawGroups, batchId) {
 
   const seenGroupKeys = new Set();
   const seenReservationIds = new Set();
+  const seenCartIds = new Set();
   const seenPurchaseIds = new Set();
   const normalizedGroups = [];
 
@@ -919,9 +931,13 @@ function validateCommitGroups(snapshot, rawGroups, batchId) {
     }
     const groupKey = typeof rawGroup.groupKey === 'string' ? rawGroup.groupKey.trim() : '';
     const reservationId = normalizeUuid(rawGroup.reservationId, 'شناسهٔ رزرو گروه', batchId);
+    const cartId = normalizeUuid(rawGroup.cartId, 'شناسهٔ سفارش گروه', batchId);
     const expected = expectedByKey.get(groupKey);
     if (!expected || seenGroupKeys.has(groupKey) || seenReservationIds.has(reservationId)) {
       throw createBatchError(409, 'BATCH_CONFLICT', 'گروه یا شناسهٔ رزرو نامعتبر یا تکراری است.', { batchId });
+    }
+    if (seenCartIds.has(cartId)) {
+      throw createBatchError(409, 'BATCH_CONFLICT', 'شناسهٔ سفارش گروه تکراری است.', { batchId });
     }
     if (expected.reservationId.toLowerCase() !== reservationId) {
       throw createBatchError(409, 'BATCH_CONFLICT', 'شناسهٔ رزرو با گروه مطابقت ندارد.', { batchId });
@@ -940,9 +956,11 @@ function validateCommitGroups(snapshot, rawGroups, batchId) {
 
     seenGroupKeys.add(groupKey);
     seenReservationIds.add(reservationId);
+    seenCartIds.add(cartId);
     normalizedGroups.push({
       groupKey,
       reservationId: expected.reservationId,
+      cartId,
       purchaseIds,
       items: expected.items,
       isDigital: groupKey === DIGITAL_GROUP_KEY,
@@ -979,6 +997,7 @@ async function commit(strapi, rawInput) {
       groups: normalizedGroups.map((g) => ({
         groupKey: g.groupKey,
         reservationId: g.reservationId,
+        cartId: g.cartId,
         purchaseIds: g.purchaseIds,
       })),
     });
@@ -1053,7 +1072,7 @@ async function commit(strapi, rawInput) {
         data: { state: 'committed', purchaseIds: group.purchaseIds },
       });
       notificationsToSend.push({
-        cartId: group.reservationId,
+        cartId: group.cartId,
         buyerExternalUserId,
         items: group.items,
       });
