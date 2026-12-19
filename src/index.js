@@ -60,6 +60,8 @@ module.exports = {
     const { getThresholdMinutes } = require('./services/gatewayReviewRecovery');
     await getThresholdMinutes(strapi);
 
+    require('./services/productViewCounter').startFlushTimer(strapi);
+
     // فقط اثرانگشت؛ کلید و نشانی خام لاگ نمی‌شوند و مسیر HTTP ندارند.
     require('./services/postexShippingQuote').logConfigFingerprint(strapi);
 
@@ -120,5 +122,15 @@ module.exports = {
     }
 
     strapi.log.info('[Storage] Enhanced upload path middleware registered with referer & voice detection.');
+  },
+
+  async destroy({ strapi }) {
+    try {
+      await require('./services/productViewCounter').stopAndFlush(strapi);
+    } catch (error) {
+      strapi.log.warn(
+        `[ProductViewCounter] destroy flush skipped: ${error instanceof Error ? error.message : error}`,
+      );
+    }
   },
 };

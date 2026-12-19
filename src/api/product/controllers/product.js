@@ -5,6 +5,7 @@
  */
 
 const { createCoreController } = require('@strapi/strapi').factories;
+const productViewCounter = require('../../../services/productViewCounter');
 
 const ADMIN_ROLE_TYPES = new Set(['administrator', 'admin']);
 const PRODUCT_UID = 'api::product.product';
@@ -244,5 +245,65 @@ module.exports = createCoreController(PRODUCT_UID, ({ strapi }) => ({
 
         // Default controller update behavior
         return await super.update(ctx);
+    },
+
+    async trackView(ctx) {
+        const documentId = typeof ctx.params?.documentId === 'string'
+            ? ctx.params.documentId.trim()
+            : '';
+        if (!productViewCounter.isValidDocumentId(documentId)) {
+            return ctx.badRequest('شناسه محصول نامعتبر است.');
+        }
+
+        const userAgent = ctx.request?.headers?.['user-agent'] || '';
+        if (productViewCounter.isBotUserAgent(userAgent)) {
+            return ctx.send({ success: true, ignored: true });
+        }
+
+        productViewCounter.recordView(documentId, strapi);
+        return ctx.send({ success: true });
+    },
+
+    async reorder(ctx) {
+        const items = ctx.request?.body?.items;
+        if (!Array.isArray(items) || items.length === 0 || items.length > 1000) {
+            return ctx.badRequest('لیست چیدمان محصولات نامعتبر است.');
+        }
+
+        const deduped = new Map();
+        for (const item of items) {
+            if (!item || typeof item !== 'object') {
+                return ctx.badRequest('ساختار آیتم چیدمان نامعتبر است.');
+            }
+            const documentId = typeof item.documentId === 'string' ? item.documentId.trim() : '';
+            if (!productViewCounter.isValidDocumentId(documentId)) {
+                return ctx.badRequest('شناسه محصول در چیدمان نامعتبر است.');
+            }
+
+            const { displayOrder } = item;
+            if (displayOrder !== null) {
+                if (
+                    typeof displayOrder !== 'number' ||
+                    !Number.isSafeInteger(displayOrder) ||
+                    displayOrder < 1 ||
+                    displayOrder > 100000
+                ) {
+                    return ctx.badRequest('رتبه نمایش باید null یا عدد صحیح بین ۱ تا ۱۰۰۰۰۰ باشد.');
+                }
+            }
+            deduped.set(documentId, displayOrder);
+        }
+
+        const entries = Array.from(deduped.entries());
+        const knex = strapi.db.connection;
+        await knex.transaction(async (trx) => {
+            for (const [documentId, displayOrder] of entries) {
+                await trx('products')
+                    .where({ document_id: documentId })
+                    .update({ display_order: displayOrder });
+            }
+        });
+
+        return ctx.send({ success: true, updatedCount: entries.length });
     },
 }));
