@@ -2,6 +2,7 @@
 
 const { randomUUID } = require('node:crypto');
 const { confirmPurchase } = require('./byeMoneyPurchaseService');
+const { pruneCommittedItemsFromUserCartData } = require('./cartDataPruner');
 const { resolveItem, assertOwnership } = require('./chapterCatalog');
 const stock = require('./stockReservation');
 const shipping = require('./cartShipping');
@@ -1077,6 +1078,13 @@ async function commit(strapi, rawInput) {
         items: group.items,
       });
     }
+
+    await pruneCommittedItemsFromUserCartData(
+      strapi,
+      buyerExternalUserId,
+      normalizedGroups.flatMap((group) => group.items || []),
+      { trx, subtractQuantity: true },
+    );
 
     await trx(SETS_TABLE)
       .where({ reservation_set_id: reservationSetId })

@@ -524,38 +524,52 @@ async function collectMultiOriginProducts(strapi, items, userId) {
   return [...groupsMap.keys()].sort().map((originId) => groupsMap.get(originId));
 }
 
+function buildMultiOriginGroupFacts(productGroups) {
+  return productGroups.map(({ origin, products }) => ({
+    origin,
+    lines: products.map(({ item, record }) => {
+      const factors = shipping.requireProductParcelOrConflict(item, record);
+      return {
+        externalId: item.externalId,
+        quantity: item.quantity,
+        price: Number(record.price),
+        discountedPrice: discountedPrice(record),
+        weightGrams: factors.weightGrams,
+        boxTypeId: factors.boxTypeId,
+        isFragile: factors.isFragile === true,
+        parcelFactors: factors,
+      };
+    }),
+  }));
+}
+
+async function multiOriginFingerprint(strapi, input, items, address) {
+  return withShippingContext(strapi, input?.buyerExternalUserId, items, async () => {
+    const settings = await loadSettings(strapi);
+    const stamp = shipping.shippingStamp(settings);
+    const productGroups = await collectMultiOriginProducts(strapi, items, input.buyerExternalUserId);
+    const groupFacts = buildMultiOriginGroupFacts(productGroups);
+    return multiOriginStampFingerprint(input, items, address, groupFacts, stamp);
+  });
+}
+
 async function multiOriginShippingGate(strapi, input, items) {
   if (!items.some((item) => item.type === 'product')) {
-    return { route: 'Cart', fingerprint: null, quotedGroups: [] };
+    return { route: 'Cart', callsPostex: false, fingerprint: null, quotedGroups: [] };
   }
   return withShippingContext(strapi, input?.buyerExternalUserId, items, async () => {
     const settings = await loadSettings(strapi);
     if (shipping.readMode(settings) !== shipping.MODE_POSTEX) {
-      return { route: null, fingerprint: null, quotedGroups: [] };
+      return { route: null, callsPostex: false, fingerprint: null, quotedGroups: [] };
     }
     const productGroups = await collectMultiOriginProducts(strapi, items, input.buyerExternalUserId);
     if (productGroups.length < 2) {
-      return { route: 'Cart', fingerprint: null, quotedGroups: [] };
+      return { route: 'Cart', callsPostex: false, fingerprint: null, quotedGroups: [] };
     }
 
     const buyer = await buyerProfile(strapi, input.buyerExternalUserId);
     const address = addressOf(buyer, items, false);
-    const groupFacts = productGroups.map(({ origin, products }) => ({
-      origin,
-      lines: products.map(({ item, record }) => {
-        const factors = shipping.requireProductParcelOrConflict(item, record);
-        return {
-          externalId: item.externalId,
-          quantity: item.quantity,
-          price: Number(record.price),
-          discountedPrice: discountedPrice(record),
-          weightGrams: factors.weightGrams,
-          boxTypeId: factors.boxTypeId,
-          isFragile: factors.isFragile === true,
-          parcelFactors: factors,
-        };
-      }),
-    }));
+    const groupFacts = buildMultiOriginGroupFacts(productGroups);
     const stamp = shipping.shippingStamp(settings);
     const quotedGroups = groupFacts
       .filter((gf) => {
@@ -571,6 +585,7 @@ async function multiOriginShippingGate(strapi, input, items) {
       }));
     return {
       route: 'Batch',
+      callsPostex: quotedGroups.length > 0,
       fingerprint: multiOriginStampFingerprint(input, items, address, groupFacts, stamp),
       quotedGroups,
     };
@@ -730,7 +745,7 @@ async function assertAvailableInContext(strapi, snapshot) {
 module.exports = {
   selection, compareItems, buyerProfile, addressOf, quote, assertAvailable, invalid,
   fingerprint, shippingGate, quoteShippingIrr, withShippingContext,
-  multiOriginShippingGate,
+  multiOriginShippingGate, multiOriginFingerprint,
   resolveCatalogLine, validateCouponOnce, buildGroupDelivery,
   money, readSupplyCostAmount, readSupplyCostCurrency,
 };

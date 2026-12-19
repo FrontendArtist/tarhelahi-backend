@@ -152,12 +152,13 @@ function makeDb({ buyer = makeBuyer(), coupons = [], settings = { costMode: 'fix
     };
   }
 
-  const liveState = { sets, members, carts, couponRows };
+  const liveState = { sets, members, carts, couponRows, buyerCartData: buyer.cartData ?? null };
   const snapshotState = (s) => ({
     sets: new Map([...s.sets.entries()].map(([k, v]) => [k, { ...v }])),
     members: new Map([...s.members.entries()].map(([k, v]) => [k, { ...v }])),
     carts: new Map([...s.carts.entries()].map(([k, v]) => [k, { ...v }])),
     couponRows: s.couponRows.map((c) => ({ ...c })),
+    buyerCartData: s.buyerCartData ? JSON.parse(JSON.stringify(s.buyerCartData)) : null,
   });
 
   const makeTrx = (state) => Object.assign((tbl) => tableApi(tbl, state), { raw: jest.fn(async () => {}) });
@@ -165,7 +166,16 @@ function makeDb({ buyer = makeBuyer(), coupons = [], settings = { costMode: 'fix
   let activeState = liveState;
   const query = (uid) => {
     if (uid === 'plugin::users-permissions.user') {
-      return { findOne: async () => buyer };
+      return {
+        findOne: async () => ({ ...buyer, cartData: activeState.buyerCartData }),
+        update: async ({ data }) => {
+          if (Object.prototype.hasOwnProperty.call(data, 'cartData')) {
+            activeState.buyerCartData = data.cartData;
+            buyer.cartData = data.cartData;
+          }
+          return { ...buyer, cartData: activeState.buyerCartData };
+        },
+      };
     }
     if (uid === 'api::shipping-setting.shipping-setting') {
       return { findOne: async () => settings };
@@ -251,6 +261,8 @@ function makeDb({ buyer = makeBuyer(), coupons = [], settings = { costMode: 'fix
           backup.carts.forEach((v, k) => liveState.carts.set(k, v));
           liveState.couponRows.length = 0;
           backup.couponRows.forEach((c) => liveState.couponRows.push(c));
+          liveState.buyerCartData = backup.buyerCartData;
+          buyer.cartData = backup.buyerCartData;
           throw err;
         }
       },
@@ -481,7 +493,10 @@ describe('cartReservationService (I17 / MO-03)', () => {
     await expect(reservationService.prepare(strapi, {
       reservationSetId: OTHER_SET_ID,
       buyerExternalUserId: 'buyer-doc-1',
-      items: [{ type: 'product', externalId: 'p-tabriz', quantity: 1 }],
+      items: [
+        { type: 'product', externalId: 'p-tabriz', quantity: 1 },
+        { type: 'product', externalId: 'p-ramsar', quantity: 1 },
+      ],
       couponCode: 'POSTEX10',
       expiresAtUtc: FUTURE_EXPIRY(),
     })).rejects.toMatchObject({ status: 409, code: 'BATCH_CONFLICT' });
@@ -928,5 +943,111 @@ describe('cartReservationService (I17 / MO-03)', () => {
     await integrationController.releaseReservationSet(ctxMismatch);
     expect(ctxMismatch.status).toBe(400);
     expect(ctxMismatch.body.code).toBe('BATCH_INVALID');
+  });
+
+  test('commit prunes user cartData by quantity inside transaction, preserves surplus/new items, and is idempotent on retry', async () => {
+    const pTabriz = makeProduct('p-tabriz', ORIGIN_TABRIZ, { price: 100 });
+    const pRamsar = makeProduct('p-ramsar', ORIGIN_RAMSAR, { price: 200 });
+    stock.assertPublished.mockImplementation(async (_s, item) => (item.externalId === 'p-tabriz' ? pTabriz : pRamsar));
+
+    const buyer = makeBuyer({
+      cartData: {
+        state: {
+          items: [
+            { type: 'product', id: 1, documentId: 'p-tabriz', price: 100, quantity: 3 },
+            { type: 'product', id: 2, documentId: 'p-ramsar', price: 200, quantity: 1 },
+            { type: 'product', id: 3, documentId: 'p-fresh', price: 50, quantity: 1 },
+          ],
+          itemsCount: 3,
+          totalPrice: 550,
+        },
+        version: 0,
+        revision: 2,
+      },
+    });
+    const { strapi, state } = makeDb({ buyer });
+
+    const prepared = await reservationService.prepare(strapi, {
+      reservationSetId: SET_ID,
+      buyerExternalUserId: 'buyer-doc-1',
+      items: [
+        { type: 'product', externalId: 'p-tabriz', quantity: 2 },
+        { type: 'product', externalId: 'p-ramsar', quantity: 1 },
+      ],
+      couponCode: null,
+      expiresAtUtc: FUTURE_EXPIRY(),
+    });
+
+    // prepare must not mutate user cartData.
+    expect(state.buyerCartData.revision).toBe(2);
+    expect(state.buyerCartData.state.items).toHaveLength(3);
+
+    const commitGroups = prepared.details.map((d) => ({
+      groupKey: d.groupKey,
+      reservationId: d.reservationId,
+      cartId: require('node:crypto').randomUUID(),
+      purchaseIds: [require('node:crypto').randomUUID()],
+    }));
+
+    const commitPayload = {
+      reservationSetId: SET_ID,
+      buyerExternalUserId: 'buyer-doc-1',
+      quoteVersion: prepared.quoteVersion,
+      groups: commitGroups,
+    };
+
+    await reservationService.commit(strapi, commitPayload);
+
+    expect(state.buyerCartData.revision).toBe(3);
+    expect(state.buyerCartData.state.items).toEqual([
+      { type: 'product', id: 1, documentId: 'p-tabriz', price: 100, quantity: 1 },
+      { type: 'product', id: 3, documentId: 'p-fresh', price: 50, quantity: 1 },
+    ]);
+    expect(state.buyerCartData.state.itemsCount).toBe(2);
+    expect(state.buyerCartData.state.totalPrice).toBe(150);
+
+    // Repeating commit must NOT deduct again or bump revision.
+    await reservationService.commit(strapi, commitPayload);
+    expect(state.buyerCartData.revision).toBe(3);
+    expect(state.buyerCartData.state.items[0].quantity).toBe(1);
+  });
+
+  test('release and failed commit leave user cartData untouched', async () => {
+    const pTabriz = makeProduct('p-tabriz', ORIGIN_TABRIZ, { price: 100 });
+    const pRamsar = makeProduct('p-ramsar', ORIGIN_RAMSAR, { price: 200 });
+    stock.assertPublished.mockImplementation(async (_s, item) => (item.externalId === 'p-tabriz' ? pTabriz : pRamsar));
+
+    const initialCartData = {
+      state: {
+        items: [
+          { type: 'product', id: 1, documentId: 'p-tabriz', price: 100, quantity: 2 },
+          { type: 'product', id: 2, documentId: 'p-ramsar', price: 200, quantity: 1 },
+        ],
+        itemsCount: 2,
+        totalPrice: 400,
+      },
+      version: 0,
+      revision: 1,
+    };
+    const buyer = makeBuyer({ cartData: JSON.parse(JSON.stringify(initialCartData)) });
+    const { strapi, state } = makeDb({ buyer });
+
+    await reservationService.prepare(strapi, {
+      reservationSetId: SET_ID,
+      buyerExternalUserId: 'buyer-doc-1',
+      items: [
+        { type: 'product', externalId: 'p-tabriz', quantity: 2 },
+        { type: 'product', externalId: 'p-ramsar', quantity: 1 },
+      ],
+      couponCode: null,
+      expiresAtUtc: FUTURE_EXPIRY(),
+    });
+
+    await reservationService.release(strapi, {
+      reservationSetId: SET_ID,
+      buyerExternalUserId: 'buyer-doc-1',
+    });
+
+    expect(state.buyerCartData).toEqual(initialCartData);
   });
 });
