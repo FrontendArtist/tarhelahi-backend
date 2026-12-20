@@ -115,13 +115,21 @@ async function inventory(strapi, trx, externalId) {
   return row;
 }
 
+const { computeProductSortFields } = require('./productSortFields');
+
 async function mirror(strapi, trx, externalId, quantity) {
   externalId = normalizeExternalId(externalId);
   const metadata = strapi.db.metadata.get(PRODUCT_UID);
+  const isAvailCol = metadata.attributes?.isAvailable?.columnName || 'is_available';
+  const inStockCol = metadata.attributes?.inStock?.columnName || 'in_stock';
+  const simpleUpdatePayload = { [metadata.attributes.stock.columnName]: quantity };
+  if (metadata.attributes?.inStock && typeof trx.raw === 'function') {
+    simpleUpdatePayload[inStockCol] = trx.raw('COALESCE(??, true) AND ? > 0', [isAvailCol, quantity]);
+  }
   // تغییر مستقیم شمارنده از اجرای دوبارهٔ lifecycle یا ساخت نسخهٔ منتشرشده جلوگیری می‌کند.
   const updatedCount = await trx(metadata.tableName)
     .where(metadata.attributes.documentId.columnName, externalId)
-    .update({ [metadata.attributes.stock.columnName]: quantity });
+    .update(simpleUpdatePayload);
 
   if (updatedCount) {
     return;
@@ -157,23 +165,43 @@ async function mirror(strapi, trx, externalId, quantity) {
   for (const owner of owners || []) {
     if (!owner?.documentId || !Array.isArray(owner.variants)) continue;
     let aggregateStock = 0;
+    const updatedVariants = [];
     for (const v of owner.variants) {
-      if (v?.isAvailable === false) continue;
       const vId = typeof v?.integrationId === 'string' ? v.integrationId.trim().toLowerCase() : null;
+      let nextQty;
       if (vId === normalizedId) {
-        aggregateStock += Math.max(0, Number(quantity) || 0);
+        nextQty = Math.max(0, Number(quantity) || 0);
       } else if (vId) {
         const invRow = await trx(INVENTORY_TABLE).where({ document_id: vId }).first();
         const qty = invRow ? Number(invRow.available_quantity) : Number(v?.stock ?? 0);
-        aggregateStock += Math.max(0, Number.isFinite(qty) ? qty : 0);
+        nextQty = Math.max(0, Number.isFinite(qty) ? qty : 0);
       } else {
-        aggregateStock += Math.max(0, Number(v?.stock ?? 0));
+        nextQty = Math.max(0, Number(v?.stock ?? 0));
+      }
+      if (v?.isAvailable !== false) {
+        aggregateStock += nextQty;
+      }
+      updatedVariants.push({ ...v, stock: nextQty });
+    }
+    const ownerUpdatePayload = { [metadata.attributes.stock.columnName]: aggregateStock };
+    if (metadata.attributes?.inStock || metadata.attributes?.effectivePrice) {
+      const { inStock, effectivePrice } = computeProductSortFields({
+        ...owner,
+        hasVariants: true,
+        variants: updatedVariants,
+      });
+      if (metadata.attributes?.inStock) {
+        ownerUpdatePayload[inStockCol] = inStock;
+      }
+      if (metadata.attributes?.effectivePrice) {
+        const effectivePriceCol = metadata.attributes.effectivePrice.columnName || 'effective_price';
+        ownerUpdatePayload[effectivePriceCol] = effectivePrice;
       }
     }
     const targetQuery = owner.id != null
       ? trx(metadata.tableName).where({ id: owner.id })
       : trx(metadata.tableName).where(metadata.attributes.documentId.columnName, owner.documentId);
-    await targetQuery.update({ [metadata.attributes.stock.columnName]: aggregateStock });
+    await targetQuery.update(ownerUpdatePayload);
   }
 }
 

@@ -136,6 +136,24 @@
       "relation": "oneToMany",
       "target": "api::comment.comment",
       "mappedBy": "product"
+    },
+    "displayOrder": {
+      "type": "integer",
+      "min": 1,
+      "required": false
+    },
+    "viewCount": {
+      "type": "integer",
+      "default": 0,
+      "min": 0
+    },
+    "inStock": {
+      "type": "boolean",
+      "default": true
+    },
+    "effectivePrice": {
+      "type": "decimal",
+      "default": 0
     }
   }
 }

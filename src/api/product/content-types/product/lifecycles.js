@@ -3,6 +3,22 @@
 const { errors } = require('@strapi/utils');
 const shippingOrigins = require('../../../../services/shippingOrigins');
 const variantIdentity = require('../../../../services/productVariantIdentity');
+const { computeProductSortFields } = require('../../../../services/productSortFields');
+
+const SORT_TRIGGER_FIELDS = [
+  'isAvailable',
+  'stock',
+  'price',
+  'discountPercent',
+  'discountUntil',
+  'hasVariants',
+  'variants',
+  'publishedAt',
+];
+
+function touchesSortField(data) {
+  return SORT_TRIGGER_FIELDS.some((field) => Object.prototype.hasOwnProperty.call(data, field));
+}
 
 const PRODUCT_UID = 'api::product.product';
 const EMPTY_ORIGIN_MESSAGE = 'مبدأ ارسال کالا نمی‌تواند خالی باشد.';
@@ -148,6 +164,9 @@ module.exports = {
     hydrateParentPurchasePriceFromVariants(data);
     requirePurchasePrice(data);
     normalizeSupplyCostCurrency(data);
+    const { inStock, effectivePrice } = computeProductSortFields(data);
+    data.inStock = inStock;
+    data.effectivePrice = effectivePrice;
     if (hasRelationTarget(data.shippingOrigin)) return;
 
     const id = await defaultOriginId();
@@ -167,6 +186,25 @@ module.exports = {
       requirePurchasePrice({ purchasePrice: await storedPurchasePrice(event?.params?.where) });
     }
     normalizeSupplyCostCurrency(data);
+    if (touchesSortField(data)) {
+      const where = event?.params?.where;
+      const existing = where && typeof where === 'object' && Object.keys(where).length > 0
+        ? await strapi.db.query(PRODUCT_UID).findOne({
+          where,
+          populate: { variants: true },
+        })
+        : null;
+      const merged = {
+        ...(existing || {}),
+        ...data,
+        variants: Object.prototype.hasOwnProperty.call(data, 'variants')
+          ? data.variants
+          : existing?.variants,
+      };
+      const { inStock, effectivePrice } = computeProductSortFields(merged);
+      data.inStock = inStock;
+      data.effectivePrice = effectivePrice;
+    }
     if (!Object.prototype.hasOwnProperty.call(data, 'shippingOrigin')) return;
     if (isUntouchedRelationDiff(data.shippingOrigin)) return;
     if (!hasRelationTarget(data.shippingOrigin)) {
