@@ -13,6 +13,7 @@ module.exports = {
     strapi.documents.use(require('./services/chapterIdentity').documentMiddleware(strapi));
     strapi.documents.use(require('./services/chapterDeletionGuard').documentMiddleware(strapi));
     strapi.documents.use(require('./services/productBoxTypeMiddleware').documentMiddleware(strapi));
+    strapi.documents.use(require('./services/productShippingOriginMiddleware').documentMiddleware(strapi));
     strapi.documents.use(require('./services/shippingSettingMiddleware').documentMiddleware(strapi));
     // فقط سفارش تازه نور می‌گیرد؛ انتشار مجدد یا ویرایش سابقه، واحد قدیمی را تغییر نمی‌دهد.
     strapi.documents.use(async (context, next) => {

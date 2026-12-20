@@ -16,11 +16,13 @@
       "type": "string",
       "required": true,
       "unique": true,
+      "maxLength": 50,
       "regex": "^[a-z0-9]+(?:-[a-z0-9]+)*$"
     },
     "displayName": {
       "type": "string",
-      "required": true
+      "required": true,
+      "maxLength": 200
     },
     "city": {
       "type": "relation",

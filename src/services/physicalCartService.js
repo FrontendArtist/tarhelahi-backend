@@ -3,6 +3,7 @@
 const stock = require('./stockReservation');
 const pricing = require('./physicalCartQuote');
 const shipping = require('./cartShipping');
+const byeMoneyOrigins = require('./byeMoneyShippingOrigins');
 const { confirmPurchase } = require('./byeMoneyPurchaseService');
 const { pruneCommittedItemsFromUserCartData } = require('./cartDataPruner');
 const UID = 'api::byemoney-cart.byemoney-cart';
@@ -31,9 +32,25 @@ async function couponLock(strapi, trx, code) {
 async function preview(strapi, input) {
   validate(input, false);
   const items = pricing.selection(input);
+  let verifiedOriginIds = null;
+  if (items.some((item) => item.type === 'product')) {
+    let isByeMoney = false;
+    try {
+      isByeMoney = byeMoneyOrigins.isByeMoneyAuthority();
+    } catch (error) {
+      const wrapped = new Error(error.message);
+      wrapped.status = 503;
+      wrapped.code = 'CART_UNAVAILABLE';
+      throw wrapped;
+    }
+    if (isByeMoney) {
+      const originIds = await pricing.collectPhysicalOriginIds(strapi, items, { isMultiOrigin: false });
+      verifiedOriginIds = await pricing.assertPhysicalOriginsActiveInByeMoney(originIds, { isMultiOrigin: false });
+    }
+  }
   const buyer = await pricing.buyerProfile(strapi, input.buyerExternalUserId);
   const address = pricing.addressOf(buyer, items, true);
-  const snapshot = await pricing.quote(strapi, input, items, buyer, address);
+  const snapshot = await pricing.quote(strapi, input, items, buyer, address, { verifiedOriginIds });
   const { cartId, reservationId, buyerExternalUserId, estimatedCarrierCostIrr, ...response } = snapshot;
   const stripCost = ({ unitSupplyCostAmount, unitSupplyCostCurrency, ...rest }) => rest;
   if (Array.isArray(response.items)) {
@@ -50,32 +67,63 @@ const SHIPPING_CHANGED = 'قیمت یا مشخصات ارسال سبد تغیی�
 async function prepare(strapi, input) {
   validate(input, true);
   const items = pricing.selection(input);
-  // استعلام پستکس بیرون از قفل است. در حالت ثابت این دروازه تماسی نمی‌گیرد.
+  const hasPhysical = items.some((item) => item.type === 'product');
+  // استعلام پستکس و اعتبارسنجی بای‌مانی بیرون از قفل است.
   const gate = await pricing.shippingGate(strapi, input, items);
-  if (gate.fingerprint) {
-    const stored = await strapi.db.query(UID).findOne({ where: { cartId: input.cartId } });
-    if (stored && stored.snapshot?.reservationSetId) {
+  const stored = hasPhysical
+    ? await strapi.db.query(UID).findOne({ where: { cartId: input.cartId } })
+    : null;
+  if (stored) {
+    if (stored.snapshot?.reservationSetId) {
       stock.conflict('این رزرو عضو یک خرید چندمبدأیی است و فقط از مسیر مجموعه مدیریت می‌شود.');
     }
-    if (stored && stored.fingerprint === gate.fingerprint && stored.state !== 'released') {
+    if (gate.fingerprint && stored.fingerprint === gate.fingerprint && stored.state !== 'released') {
       return stored.snapshot;
     }
-    if (!stored && gate.callsPostex) {
-      const totalIrr = Number(await pricing.quoteShippingIrr(strapi, gate));
-      if (!Number.isSafeInteger(totalIrr) || totalIrr < 0) {
-        shipping.throwShippingConflict({
-          reason: shipping.CARRIER_UNAVAILABLE,
-          diagnostic: 'مبلغ برآورد ارسال معتبر نیست.',
-          strapi,
-          userId: gate.userId || input.buyerExternalUserId,
-          productIds: (gate.rows || []).map((row) => row.externalId).filter(Boolean),
-          itemIds: items.map((item) => item.externalId).filter(Boolean),
-          originId: gate.originId ?? null,
-        });
-      }
-      gate.quotedTotalIrr = totalIrr;
+    if (!gate.fingerprint && stored.state !== 'released') {
+      // مسیر idempotent داخل تراکنش با fingerprint دقیق بررسی می‌شود تا به بای‌مانی وابسته نشود.
+      return prepareInTransaction(strapi, input, items, gate, null);
     }
   }
+
+  let verifiedOriginIds = null;
+  if (hasPhysical && !stored) {
+    let isByeMoney = false;
+    try {
+      isByeMoney = byeMoneyOrigins.isByeMoneyAuthority();
+    } catch (error) {
+      const wrapped = new Error(error.message);
+      wrapped.status = 503;
+      wrapped.code = 'CART_UNAVAILABLE';
+      throw wrapped;
+    }
+    if (isByeMoney) {
+      const originIds = gate.originId
+        ? [gate.originId]
+        : await pricing.collectPhysicalOriginIds(strapi, items, { isMultiOrigin: false });
+      verifiedOriginIds = await pricing.assertPhysicalOriginsActiveInByeMoney(originIds, { isMultiOrigin: false });
+    }
+  }
+
+  if (gate.fingerprint && !stored && gate.callsPostex) {
+    const totalIrr = Number(await pricing.quoteShippingIrr(strapi, gate));
+    if (!Number.isSafeInteger(totalIrr) || totalIrr < 0) {
+      shipping.throwShippingConflict({
+        reason: shipping.CARRIER_UNAVAILABLE,
+        diagnostic: 'مبلغ برآورد ارسال معتبر نیست.',
+        strapi,
+        userId: gate.userId || input.buyerExternalUserId,
+        productIds: (gate.rows || []).map((row) => row.externalId).filter(Boolean),
+        itemIds: items.map((item) => item.externalId).filter(Boolean),
+        originId: gate.originId ?? null,
+      });
+    }
+    gate.quotedTotalIrr = totalIrr;
+  }
+  return prepareInTransaction(strapi, input, items, gate, verifiedOriginIds);
+}
+
+function prepareInTransaction(strapi, input, items, gate, verifiedOriginIds) {
   return strapi.db.transaction(async ({ trx }) => {
     await stock.lock(trx, CART_LOCK, input.cartId);
     const buyer = await pricing.buyerProfile(strapi, input.buyerExternalUserId);
@@ -104,7 +152,10 @@ async function prepare(strapi, input) {
     await stock.lockProducts(trx, [...physicalItems].sort((left, right) => left.externalId < right.externalId ? -1 : 1));
     const snapshot = await pricing.quote(
       strapi, input, items, buyer, address,
-      gate.callsPostex ? { quotedTotalIrr: gate.quotedTotalIrr } : {},
+      {
+        ...(gate.callsPostex ? { quotedTotalIrr: gate.quotedTotalIrr } : {}),
+        ...(verifiedOriginIds ? { verifiedOriginIds } : {}),
+      },
     );
     const reservation = await stock.reserve(strapi, trx, input.cartId, physicalItems);
     if (code) {

@@ -1,5 +1,6 @@
 'use strict';
 
+const http = require('node:http');
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const { randomUUID } = require('node:crypto');
@@ -9,6 +10,7 @@ const knexFactory = require('knex');
 const stock = require('../src/services/stockReservation');
 const reservationService = require('../src/services/cartReservationService');
 const byeMoneyCartService = require('../src/services/byeMoneyCartService');
+const byeMoneyOrigins = require('../src/services/byeMoneyShippingOrigins');
 const physicalCartService = require('../src/services/physicalCartService');
 const couponServiceFactory = require('../src/api/coupon/services/coupon');
 const migration = require('../database/migrations/2026.12.19T12.00.00.checkout-reservation-sets');
@@ -40,6 +42,7 @@ test('رزرو چندمبدأیی I17 روی PostgreSQL واقعی', {
 
   const ORIGIN_TABRIZ = { originId: 'tabriz', displayName: 'تبریز', city: { externalId: 74, name: 'تبریز' } };
   const ORIGIN_RAMSAR = { originId: 'ramsar', displayName: 'رامسر', city: { externalId: 573, name: 'رامسر' } };
+  const ORIGIN_RASHT = { originId: 'rasht', displayName: 'رشت', city: { externalId: 120, name: 'رشت' } };
   const buyer = {
     id: 1,
     documentId: 'buyer-pg-1',
@@ -69,7 +72,13 @@ test('رزرو چندمبدأیی I17 روی PostgreSQL واقعی', {
     isFragile: false,
     isAvailable: row.is_available,
     publishedAt: row.published_at,
-    shippingOrigin: row.origin_id === 'tabriz' ? ORIGIN_TABRIZ : row.origin_id === 'ramsar' ? ORIGIN_RAMSAR : null,
+    shippingOrigin: row.origin_id === 'tabriz'
+      ? ORIGIN_TABRIZ
+      : row.origin_id === 'ramsar'
+        ? ORIGIN_RAMSAR
+        : row.origin_id === 'rasht'
+          ? ORIGIN_RASHT
+          : null,
   });
 
   const mapCouponRow = (c) => c && ({
@@ -439,6 +448,290 @@ test('رزرو چندمبدأیی I17 روی PostgreSQL واقعی', {
       assert.equal((await table('byemoney_carts')).length, 0);
       assert.equal((await table('physical_stock_reservations')).length, 0);
       assert.equal((await table('products').where({ document_id: 'prod-tabriz' }).first()).stock, 1);
+    });
+
+    await t.test('REGION-02-REVIEW: تک‌مبدأ و چندمبدأ در حالت local/byemoney، خطای مبدأ غیرفعال و تکرار/check/commit/release هنگام قطعی', async () => {
+      const originalAuthority = process.env.SHIPPING_ORIGIN_AUTHORITY;
+      const originalApiUrl = process.env.BYEMONEY_API_URL;
+      const originalTimeout = process.env.BYEMONEY_SHIPPING_ORIGINS_TIMEOUT_MS;
+      let serverMode = 'active';
+      let calls = 0;
+      const activeOrigins = [
+        { originId: 'ramsar', displayName: 'رامسر (مرجع)', region: { id: 'reg-north', code: 'north', displayName: 'شمال' } },
+        { originId: 'rasht', displayName: 'رشت (مرجع)', region: { id: 'reg-north', code: 'north', displayName: 'شمال' } },
+      ];
+      const server = http.createServer((req, res) => {
+        if (req.url === '/api/shipping-origins') {
+          calls += 1;
+          if (serverMode === 'outage') {
+            res.writeHead(503, { 'Content-Type': 'application/json' });
+            res.end(JSON.stringify({ message: 'unavailable' }));
+            return;
+          }
+          res.writeHead(200, { 'Content-Type': 'application/json' });
+          res.end(JSON.stringify(activeOrigins));
+          return;
+        }
+        res.writeHead(404);
+        res.end();
+      });
+      await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+      const { port } = server.address();
+      const apiUrl = `http://127.0.0.1:${port}`;
+
+      const seedWithRasht = async () => {
+        await reset({ stockA: 3, stockB: 3, maxUsage: 5 });
+        await table('products').insert({
+          document_id: 'prod-rasht',
+          title: 'کالا رشت',
+          price: 150,
+          stock: 3,
+          origin_id: 'rasht',
+          published_at: new Date(),
+          is_available: true,
+        });
+      };
+
+      try {
+        // ۱) حالت local: بدون تماس با بای‌مانی حتی در زمان قطعی
+        process.env.SHIPPING_ORIGIN_AUTHORITY = 'local';
+        process.env.BYEMONEY_API_URL = apiUrl;
+        process.env.BYEMONEY_SHIPPING_ORIGINS_TIMEOUT_MS = '2000';
+        byeMoneyOrigins.clearCache();
+        serverMode = 'outage';
+        calls = 0;
+        await seedWithRasht();
+
+        const localSingleId = randomUUID();
+        const localSinglePreview = await physicalCartService.preview(strapi, {
+          buyerExternalUserId: buyer.documentId,
+          items: [{ type: 'product', externalId: 'prod-tabriz', quantity: 1 }],
+          couponCode: null,
+        });
+        assert.equal(localSinglePreview.shippingOriginId, 'tabriz');
+        const localSinglePrepared = await physicalCartService.prepare(strapi, {
+          cartId: localSingleId,
+          buyerExternalUserId: buyer.documentId,
+          items: [{ type: 'product', externalId: 'prod-tabriz', quantity: 1 }],
+          couponCode: null,
+        });
+        assert.equal(localSinglePrepared.shippingOriginId, 'tabriz');
+        await byeMoneyCartService.transition(strapi, { cartId: localSingleId, buyerExternalUserId: buyer.documentId }, 'check');
+        await byeMoneyCartService.transition(strapi, { cartId: localSingleId, buyerExternalUserId: buyer.documentId, purchaseIds: [randomUUID()] }, 'commit');
+
+        const localMultiId = randomUUID();
+        const localMultiPreview = await reservationService.preview(strapi, {
+          buyerExternalUserId: buyer.documentId,
+          items: [
+            { type: 'product', externalId: 'prod-tabriz', quantity: 1 },
+            { type: 'product', externalId: 'prod-ramsar', quantity: 1 },
+          ],
+          couponCode: null,
+        });
+        assert.equal(localMultiPreview.route, 'Batch');
+        const localMultiPrepared = await reservationService.prepare(strapi, {
+          reservationSetId: localMultiId,
+          buyerExternalUserId: buyer.documentId,
+          items: [
+            { type: 'product', externalId: 'prod-tabriz', quantity: 1 },
+            { type: 'product', externalId: 'prod-ramsar', quantity: 1 },
+          ],
+          couponCode: null,
+          expiresAtUtc: future(),
+        });
+        await reservationService.commit(strapi, {
+          reservationSetId: localMultiId,
+          buyerExternalUserId: buyer.documentId,
+          quoteVersion: localMultiPrepared.quoteVersion,
+          groups: localMultiPrepared.details.map((d) => ({
+            groupKey: d.groupKey,
+            reservationId: d.reservationId,
+            cartId: randomUUID(),
+            purchaseIds: [randomUUID()],
+          })),
+        });
+        assert.equal(calls, 0);
+
+        // ۲) حالت byemoney: فعال + رد مبدأ غیرفعال + دو مبدأ هم‌منطقه با یک تماس
+        process.env.SHIPPING_ORIGIN_AUTHORITY = 'byemoney';
+        serverMode = 'active';
+        byeMoneyOrigins.clearCache();
+        await seedWithRasht();
+
+        // رد تبریز غیرفعال در تک‌سبد و چندمبدأ بدون ایجاد اثر جانبی
+        await assert.rejects(() => physicalCartService.preview(strapi, {
+          buyerExternalUserId: buyer.documentId,
+          items: [{ type: 'product', externalId: 'prod-tabriz', quantity: 1 }],
+          couponCode: null,
+        }), { status: 409, code: 'CART_CONFLICT' });
+        await assert.rejects(() => physicalCartService.prepare(strapi, {
+          cartId: randomUUID(),
+          buyerExternalUserId: buyer.documentId,
+          items: [{ type: 'product', externalId: 'prod-tabriz', quantity: 1 }],
+          couponCode: 'ONE',
+        }), { status: 409, code: 'CART_CONFLICT' });
+        await assert.rejects(() => reservationService.preview(strapi, {
+          buyerExternalUserId: buyer.documentId,
+          items: [
+            { type: 'product', externalId: 'prod-tabriz', quantity: 1 },
+            { type: 'product', externalId: 'prod-ramsar', quantity: 1 },
+          ],
+          couponCode: null,
+        }), { status: 409, code: 'ORIGIN_INVALID' });
+        await assert.rejects(() => reservationService.prepare(strapi, {
+          reservationSetId: randomUUID(),
+          buyerExternalUserId: buyer.documentId,
+          items: [
+            { type: 'product', externalId: 'prod-tabriz', quantity: 1 },
+            { type: 'product', externalId: 'prod-ramsar', quantity: 1 },
+          ],
+          couponCode: 'ONE',
+          expiresAtUtc: future(),
+        }), { status: 409, code: 'ORIGIN_INVALID' });
+        assert.equal(Number((await table('coupons').first()).used_count), 0);
+        assert.equal((await table('byemoney_carts')).length, 0);
+        assert.equal((await table(migration.SETS_TABLE)).length, 0);
+        assert.equal((await table('physical_stock_reservations')).length, 0);
+
+        // خرید تک‌مبدأ فعال، سپس قطعی بای‌مانی و اجرای موفق تکرار prepare و check/commit
+        calls = 0;
+        const singleId = randomUUID();
+        const singleReq = {
+          cartId: singleId,
+          buyerExternalUserId: buyer.documentId,
+          items: [{ type: 'product', externalId: 'prod-ramsar', quantity: 1 }],
+          couponCode: null,
+        };
+        const singlePrepared = await physicalCartService.prepare(strapi, singleReq);
+        assert.equal(calls, 1);
+
+        // خرید چندمبدأ با دو مبدأ هم‌منطقه (ramsar و rasht در north) — دو گروه مجزا، یک تماس
+        calls = 0;
+        const multiId = randomUUID();
+        const multiReq = {
+          reservationSetId: multiId,
+          buyerExternalUserId: buyer.documentId,
+          items: [
+            { type: 'product', externalId: 'prod-ramsar', quantity: 1 },
+            { type: 'product', externalId: 'prod-rasht', quantity: 1 },
+          ],
+          couponCode: 'ONE',
+          expiresAtUtc: future(),
+        };
+        const multiPreview = await reservationService.preview(strapi, {
+          buyerExternalUserId: multiReq.buyerExternalUserId,
+          items: multiReq.items,
+          couponCode: multiReq.couponCode,
+        });
+        assert.equal(calls, 1);
+        assert.equal(multiPreview.route, 'Batch');
+        assert.deepEqual(multiPreview.quote.groups.map((g) => g.groupKey), ['origin:ramsar', 'origin:rasht']);
+
+        calls = 0;
+        const multiPrepared = await reservationService.prepare(strapi, multiReq);
+        assert.equal(calls, 1);
+
+        // ۳) قطعی کامل بای‌مانی: خریدهای جدید 503 می‌دهند؛ تکرار رزرو و check/commit/release بدون تماس ادامه می‌یابند
+        serverMode = 'outage';
+        byeMoneyOrigins.clearCache();
+        calls = 0;
+
+        const retrySingle = await physicalCartService.prepare(strapi, singleReq);
+        assert.deepEqual(retrySingle, singlePrepared);
+        await byeMoneyCartService.transition(strapi, { cartId: singleId, buyerExternalUserId: buyer.documentId }, 'check');
+        await byeMoneyCartService.transition(strapi, { cartId: singleId, buyerExternalUserId: buyer.documentId, purchaseIds: [randomUUID()] }, 'commit');
+
+        const retryMulti = await reservationService.prepare(strapi, multiReq);
+        assert.deepEqual(retryMulti, multiPrepared);
+        await reservationService.commit(strapi, {
+          reservationSetId: multiId,
+          buyerExternalUserId: buyer.documentId,
+          quoteVersion: multiPrepared.quoteVersion,
+          groups: multiPrepared.details.map((d) => ({
+            groupKey: d.groupKey,
+            reservationId: d.reservationId,
+            cartId: randomUUID(),
+            purchaseIds: [randomUUID()],
+          })),
+        });
+
+        // تکرار آزادسازی مجموعهٔ دیگر هنگام قطعی
+        const releasedSetId = randomUUID();
+        serverMode = 'active';
+        byeMoneyOrigins.clearCache();
+        await reservationService.prepare(strapi, {
+          ...multiReq,
+          reservationSetId: releasedSetId,
+          couponCode: null,
+        });
+        serverMode = 'outage';
+        byeMoneyOrigins.clearCache();
+        calls = 0;
+        await reservationService.release(strapi, { reservationSetId: releasedSetId, buyerExternalUserId: buyer.documentId });
+        assert.equal(calls, 0);
+
+        // آزادسازی سبد تک‌مبدأ هنگام قطعی
+        const singleReleaseId = randomUUID();
+        serverMode = 'active';
+        byeMoneyOrigins.clearCache();
+        await physicalCartService.prepare(strapi, {
+          cartId: singleReleaseId,
+          buyerExternalUserId: buyer.documentId,
+          items: [{ type: 'product', externalId: 'prod-rasht', quantity: 1 }],
+          couponCode: null,
+        });
+        serverMode = 'outage';
+        byeMoneyOrigins.clearCache();
+        calls = 0;
+        await byeMoneyCartService.transition(strapi, { cartId: singleReleaseId, buyerExternalUserId: buyer.documentId }, 'release');
+        assert.equal(calls, 0);
+
+        // خریدهای جدید هنگام قطعی با 503 رد می‌شوند و هیچ اثری نمی‌گذارند
+        const beforeCarts = (await table('byemoney_carts')).length;
+        const beforeSets = (await table(migration.SETS_TABLE)).length;
+        const beforeCoupon = Number((await table('coupons').first()).used_count);
+        await assert.rejects(() => physicalCartService.preview(strapi, {
+          buyerExternalUserId: buyer.documentId,
+          items: [{ type: 'product', externalId: 'prod-ramsar', quantity: 1 }],
+          couponCode: null,
+        }), { status: 503, code: 'CART_UNAVAILABLE' });
+        await assert.rejects(() => physicalCartService.prepare(strapi, {
+          cartId: randomUUID(),
+          buyerExternalUserId: buyer.documentId,
+          items: [{ type: 'product', externalId: 'prod-ramsar', quantity: 1 }],
+          couponCode: 'ONE',
+        }), { status: 503, code: 'CART_UNAVAILABLE' });
+        await assert.rejects(() => reservationService.preview(strapi, {
+          buyerExternalUserId: buyer.documentId,
+          items: [
+            { type: 'product', externalId: 'prod-ramsar', quantity: 1 },
+            { type: 'product', externalId: 'prod-rasht', quantity: 1 },
+          ],
+          couponCode: null,
+        }), { status: 503, code: 'BATCH_UNAVAILABLE' });
+        await assert.rejects(() => reservationService.prepare(strapi, {
+          reservationSetId: randomUUID(),
+          buyerExternalUserId: buyer.documentId,
+          items: [
+            { type: 'product', externalId: 'prod-ramsar', quantity: 1 },
+            { type: 'product', externalId: 'prod-rasht', quantity: 1 },
+          ],
+          couponCode: 'ONE',
+          expiresAtUtc: future(),
+        }), { status: 503, code: 'BATCH_UNAVAILABLE' });
+        assert.equal((await table('byemoney_carts')).length, beforeCarts);
+        assert.equal((await table(migration.SETS_TABLE)).length, beforeSets);
+        assert.equal(Number((await table('coupons').first()).used_count), beforeCoupon);
+      } finally {
+        byeMoneyOrigins.clearCache();
+        if (originalAuthority === undefined) delete process.env.SHIPPING_ORIGIN_AUTHORITY;
+        else process.env.SHIPPING_ORIGIN_AUTHORITY = originalAuthority;
+        if (originalApiUrl === undefined) delete process.env.BYEMONEY_API_URL;
+        else process.env.BYEMONEY_API_URL = originalApiUrl;
+        if (originalTimeout === undefined) delete process.env.BYEMONEY_SHIPPING_ORIGINS_TIMEOUT_MS;
+        else process.env.BYEMONEY_SHIPPING_ORIGINS_TIMEOUT_MS = originalTimeout;
+        await new Promise((resolve) => server.close(resolve));
+      }
     });
   } finally {
     await knex.schema.dropSchemaIfExists(schema, true);

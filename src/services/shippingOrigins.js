@@ -124,18 +124,6 @@ function resolveCartOrigin(productRecords) {
   return origins[0];
 }
 
-async function loadDefaultOrigin(strapi) {
-  try {
-    const existing = await strapi.db.query(UID).findOne({
-      where: { originId: DEFAULT_ORIGIN_ID },
-      populate: { city: true },
-    });
-    return normalizeOrigin(existing) || { ...FALLBACK_TABRIZ };
-  } catch {
-    return { ...FALLBACK_TABRIZ };
-  }
-}
-
 /** ایجاد مبدأ پیش‌فرض تبریز در صورت نبود (فقط bootstrap). */
 async function ensureDefaultOrigin(strapi) {
   const city = await postexLocality.ensureTabrizCity(strapi);
@@ -174,6 +162,5 @@ module.exports = {
   MISSING_ORIGIN_MESSAGE,
   normalizeOrigin,
   resolveCartOrigin,
-  loadDefaultOrigin,
   ensureDefaultOrigin,
 };

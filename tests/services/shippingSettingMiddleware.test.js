@@ -1,5 +1,9 @@
 'use strict';
 
+jest.mock('../../src/services/byeMoneySettingsService', () => ({
+  getRialToNoorRate: jest.fn(),
+}));
+
 const { documentMiddleware } = require('../../src/services/shippingSettingMiddleware');
 const byeMoneySettingsService = require('../../src/services/byeMoneySettingsService');
 
@@ -17,7 +21,7 @@ describe('shippingSettingMiddleware', () => {
   });
 
   afterEach(() => {
-    jest.restoreAllMocks();
+    jest.resetAllMocks();
   });
 
   it('ignores other content types', async () => {
@@ -33,7 +37,7 @@ describe('shippingSettingMiddleware', () => {
   });
 
   it('populates rialPerNoorForShipping from ByeMoney on findFirst/findOne', async () => {
-    jest.spyOn(byeMoneySettingsService, 'getRialToNoorRate').mockResolvedValue(10);
+    byeMoneySettingsService.getRialToNoorRate.mockResolvedValue(10);
 
     const next = jest.fn().mockResolvedValue({
       id: 1,
@@ -50,7 +54,7 @@ describe('shippingSettingMiddleware', () => {
   });
 
   it('populates rialPerNoorForShipping on findMany for array of documents', async () => {
-    jest.spyOn(byeMoneySettingsService, 'getRialToNoorRate').mockResolvedValue(10);
+    byeMoneySettingsService.getRialToNoorRate.mockResolvedValue(10);
 
     const next = jest.fn().mockResolvedValue([
       { id: 1, costMode: 'fixed', rialPerNoorForShipping: '999' },
@@ -65,7 +69,7 @@ describe('shippingSettingMiddleware', () => {
   });
 
   it('enforces rialPerNoorForShipping on create and update', async () => {
-    jest.spyOn(byeMoneySettingsService, 'getRialToNoorRate').mockResolvedValue(10);
+    byeMoneySettingsService.getRialToNoorRate.mockResolvedValue(10);
 
     const next = jest.fn().mockImplementation(async () => context.params.data);
     const context = {

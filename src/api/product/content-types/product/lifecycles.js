@@ -1,9 +1,16 @@
 'use strict';
 
 const { errors } = require('@strapi/utils');
-const shippingOrigins = require('../../../../services/shippingOrigins');
 const variantIdentity = require('../../../../services/productVariantIdentity');
 const { computeProductSortFields } = require('../../../../services/productSortFields');
+const {
+  classifyOriginInput,
+  isPublishingData,
+  assertValidOriginTarget,
+  assertEffectiveOriginForPublish,
+  INVALID_ORIGIN_MESSAGE,
+  PUBLISHED_CLEAR_ORIGIN_MESSAGE,
+} = require('../../../../services/productShippingOriginMiddleware');
 
 const SORT_TRIGGER_FIELDS = [
   'isAvailable',
@@ -21,49 +28,6 @@ function touchesSortField(data) {
 }
 
 const PRODUCT_UID = 'api::product.product';
-const EMPTY_ORIGIN_MESSAGE = 'مبدأ ارسال کالا نمی‌تواند خالی باشد.';
-const MISSING_DEFAULT_MESSAGE = 'مبدأ پیش‌فرض تبریز پیدا نشد.';
-
-function asList(value) {
-  if (value == null) return [];
-  return Array.isArray(value) ? value : [value];
-}
-
-function hasRelationTarget(value) {
-  if (value == null || value === '') return false;
-  if (typeof value === 'number') return Number.isInteger(value) && value > 0;
-  if (typeof value === 'string') return value.trim() !== '';
-  if (Array.isArray(value)) return value.some(hasRelationTarget);
-  if (typeof value !== 'object') return false;
-  if (value.id || value.documentId) return true;
-  if (Object.prototype.hasOwnProperty.call(value, 'set')) {
-    return value.set != null && asList(value.set).some(hasRelationTarget);
-  }
-  if (Object.prototype.hasOwnProperty.call(value, 'connect')) {
-    return asList(value.connect).some(hasRelationTarget);
-  }
-  return false;
-}
-
-// فرم ادمین رابطهٔ دست‌نخورده را با connect/disconnect خالی می‌فرستد؛ این پاک‌کردن نیست.
-function isUntouchedRelationDiff(value) {
-  if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
-  if (Object.prototype.hasOwnProperty.call(value, 'set') || value.id || value.documentId) return false;
-  const hasConnect = Object.prototype.hasOwnProperty.call(value, 'connect');
-  const hasDisconnect = Object.prototype.hasOwnProperty.call(value, 'disconnect');
-  if (!hasConnect && !hasDisconnect) return false;
-  const connect = hasConnect ? asList(value.connect) : [];
-  const disconnect = hasDisconnect ? asList(value.disconnect) : [];
-  return !connect.some(hasRelationTarget) && !disconnect.some(hasRelationTarget);
-}
-
-async function defaultOriginId() {
-  const row = await strapi.db.query(shippingOrigins.UID).findOne({
-    where: { originId: shippingOrigins.DEFAULT_ORIGIN_ID },
-    select: ['id'],
-  });
-  return row?.id ?? null;
-}
 
 function requirePurchasePrice(data) {
   if (!data || !Object.prototype.hasOwnProperty.call(data, 'purchasePrice')
@@ -77,9 +41,7 @@ function requirePurchasePrice(data) {
 }
 
 function isPublishing(data) {
-  return Object.prototype.hasOwnProperty.call(data, 'publishedAt')
-    && data.publishedAt != null
-    && data.publishedAt !== '';
+  return isPublishingData(data);
 }
 
 async function storedPurchasePrice(where) {
@@ -157,9 +119,7 @@ function normalizeSupplyCostCurrency(data) {
 module.exports = {
   async beforeCreate(event) {
     const data = event?.params?.data;
-    if (!data || typeof data !== 'object') {
-      throw new errors.ValidationError(EMPTY_ORIGIN_MESSAGE);
-    }
+    if (!data || typeof data !== 'object') return;
     assertVariantSalePrices(data, { requirePrice: true });
     hydrateParentPurchasePriceFromVariants(data);
     requirePurchasePrice(data);
@@ -167,27 +127,33 @@ module.exports = {
     const { inStock, effectivePrice } = computeProductSortFields(data);
     data.inStock = inStock;
     data.effectivePrice = effectivePrice;
-    if (hasRelationTarget(data.shippingOrigin)) return;
 
-    const id = await defaultOriginId();
-    if (!id) {
-      throw new errors.ValidationError(MISSING_DEFAULT_MESSAGE);
+    if (isPublishing(data)) {
+      await assertEffectiveOriginForPublish(global.strapi, { data });
+      return;
     }
-    data.shippingOrigin = { set: [{ id }] };
+
+    const originInput = classifyOriginInput(data);
+    if (originInput.kind === 'invalid') {
+      throw new errors.ValidationError(INVALID_ORIGIN_MESSAGE);
+    }
+    if (originInput.kind === 'set' && global.strapi?.db?.query) {
+      await assertValidOriginTarget(global.strapi, originInput.target);
+    }
   },
   async beforeUpdate(event) {
     const data = event?.params?.data;
     if (!data || typeof data !== 'object') return;
+    const where = event?.params?.where;
     assertVariantSalePrices(data);
     hydrateParentPurchasePriceFromVariants(data);
     if (Object.prototype.hasOwnProperty.call(data, 'purchasePrice')) {
       requirePurchasePrice(data);
     } else if (isPublishing(data)) {
-      requirePurchasePrice({ purchasePrice: await storedPurchasePrice(event?.params?.where) });
+      requirePurchasePrice({ purchasePrice: await storedPurchasePrice(where) });
     }
     normalizeSupplyCostCurrency(data);
     if (touchesSortField(data)) {
-      const where = event?.params?.where;
       const existing = where && typeof where === 'object' && Object.keys(where).length > 0
         ? await strapi.db.query(PRODUCT_UID).findOne({
           where,
@@ -205,10 +171,35 @@ module.exports = {
       data.inStock = inStock;
       data.effectivePrice = effectivePrice;
     }
-    if (!Object.prototype.hasOwnProperty.call(data, 'shippingOrigin')) return;
-    if (isUntouchedRelationDiff(data.shippingOrigin)) return;
-    if (!hasRelationTarget(data.shippingOrigin)) {
-      throw new errors.ValidationError(EMPTY_ORIGIN_MESSAGE);
+
+    if (isPublishing(data)) {
+      await assertEffectiveOriginForPublish(global.strapi, {
+        data,
+        where,
+        clearMessage: PUBLISHED_CLEAR_ORIGIN_MESSAGE,
+      });
+      return;
+    }
+
+    const originInput = classifyOriginInput(data);
+    if (originInput.kind === 'omitted' || originInput.kind === 'untouched') return;
+    if (originInput.kind === 'invalid') {
+      throw new errors.ValidationError(INVALID_ORIGIN_MESSAGE);
+    }
+    if (originInput.kind === 'clear') {
+      if (where && typeof where === 'object' && Object.keys(where).length > 0 && global.strapi?.db?.query) {
+        const existing = await global.strapi.db.query(PRODUCT_UID).findOne({
+          where,
+          select: ['id', 'publishedAt'],
+        });
+        if (existing?.publishedAt != null) {
+          throw new errors.ValidationError(PUBLISHED_CLEAR_ORIGIN_MESSAGE);
+        }
+      }
+      return;
+    }
+    if (originInput.kind === 'set' && global.strapi?.db?.query) {
+      await assertValidOriginTarget(global.strapi, originInput.target);
     }
   },
 };

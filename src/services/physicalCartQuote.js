@@ -7,6 +7,7 @@ const { resolveItem, assertOwnership, quoteChapteredCourse } = require('./chapte
 const stock = require('./stockReservation');
 const shipping = require('./cartShipping');
 const shippingOrigins = require('./shippingOrigins');
+const byeMoneyOrigins = require('./byeMoneyShippingOrigins');
 const fullAddressRule = require('./fullAddressRule');
 
 function invalid(message) {
@@ -474,6 +475,91 @@ async function buildGroupDelivery(strapi, group, addressSnapshot, userId, option
   });
 }
 
+async function assertPhysicalOriginsActiveInByeMoney(originIds, { isMultiOrigin = false, originOptions = {} } = {}) {
+  let isByeMoney;
+  try {
+    isByeMoney = byeMoneyOrigins.isByeMoneyAuthority(originOptions.env);
+  } catch (error) {
+    const wrapped = new Error(error.message);
+    wrapped.status = 503;
+    wrapped.code = isMultiOrigin ? 'BATCH_UNAVAILABLE' : 'CART_UNAVAILABLE';
+    throw wrapped;
+  }
+  if (!isByeMoney) {
+    return null;
+  }
+  try {
+    return await byeMoneyOrigins.assertOriginIdsActiveInByeMoney(originIds, originOptions);
+  } catch (error) {
+    const wrapped = new Error(error.message);
+    if (error?.status === 503) {
+      wrapped.status = 503;
+      wrapped.code = isMultiOrigin ? 'BATCH_UNAVAILABLE' : 'CART_UNAVAILABLE';
+    } else if (error?.status === 409 && error?.code === 'ORIGIN_INVALID') {
+      wrapped.status = 409;
+      wrapped.code = isMultiOrigin ? 'ORIGIN_INVALID' : 'CART_CONFLICT';
+      wrapped.reason = 'ORIGIN_INVALID';
+      wrapped.invalidOriginIds = error.invalidOriginIds || [];
+    } else {
+      throw error;
+    }
+    throw wrapped;
+  }
+}
+
+function assertOriginInVerifiedSet(verifiedOriginIds, originId, { isMultiOrigin = false, item = null } = {}) {
+  if (!verifiedOriginIds) {
+    return;
+  }
+  const normalized = typeof originId === 'string' ? originId.trim() : '';
+  if (!normalized || !verifiedOriginIds.has(normalized)) {
+    const error = new Error(byeMoneyOrigins.ORIGIN_NOT_ACTIVE_MESSAGE);
+    error.status = 409;
+    error.code = isMultiOrigin ? 'ORIGIN_INVALID' : 'CART_CONFLICT';
+    error.reason = 'ORIGIN_INVALID';
+    if (item) {
+      error.lineError = { type: item.type || 'product', externalId: item.externalId, reason: 'ORIGIN_INVALID' };
+    }
+    throw error;
+  }
+}
+
+async function collectPhysicalOriginIds(strapi, items, { isMultiOrigin = false } = {}) {
+  const physicalItems = (Array.isArray(items) ? items : []).filter((item) => item?.type === 'product');
+  if (physicalItems.length === 0) {
+    return [];
+  }
+  const seen = new Set();
+  const originIds = [];
+  for (const item of physicalItems) {
+    const record = await stock.assertPublished(strapi, item);
+    const origin = shippingOrigins.normalizeOrigin(record?.shippingOrigin);
+    if (!origin) {
+      if (isMultiOrigin) {
+        const error = new Error(shippingOrigins.MISSING_ORIGIN_MESSAGE);
+        error.status = 409;
+        error.code = 'ORIGIN_INVALID';
+        error.reason = 'ORIGIN_INVALID';
+        error.lineError = { type: item.type, externalId: item.externalId, reason: 'ORIGIN_INVALID' };
+        throw error;
+      }
+      shipping.throwShippingConflict({
+        reason: shipping.SHIPPING_CONFIG_ERROR,
+        diagnostic: shippingOrigins.MISSING_ORIGIN_MESSAGE,
+        strapi,
+        productIds: [item.externalId],
+        itemIds: [item.externalId],
+        originId: null,
+      });
+    }
+    if (!seen.has(origin.originId)) {
+      seen.add(origin.originId);
+      originIds.push(origin.originId);
+    }
+  }
+  return originIds;
+}
+
 function multiOriginStampFingerprint(input, items, address, groupFacts, stamp) {
   const code = couponCode(input);
   return JSON.stringify([
@@ -587,6 +673,7 @@ async function multiOriginShippingGate(strapi, input, items) {
       route: 'Batch',
       callsPostex: quotedGroups.length > 0,
       fingerprint: multiOriginStampFingerprint(input, items, address, groupFacts, stamp),
+      originIds: groupFacts.map((gf) => gf.origin.originId),
       quotedGroups,
     };
   });
@@ -626,6 +713,9 @@ async function quoteInContext(strapi, input, items, buyer, address, options = {}
     }
   }
   const origin = shippingOrigins.resolveCartOrigin(productRecords);
+  if (origin && options.verifiedOriginIds) {
+    assertOriginInVerifiedSet(options.verifiedOriginIds, origin.originId, { isMultiOrigin: false });
+  }
   shipping.setContext({ originId: origin?.originId ?? null });
   const delivery = await shipping.calculate(
     strapi,
@@ -747,5 +837,6 @@ module.exports = {
   fingerprint, shippingGate, quoteShippingIrr, withShippingContext,
   multiOriginShippingGate, multiOriginFingerprint,
   resolveCatalogLine, validateCouponOnce, buildGroupDelivery,
+  assertPhysicalOriginsActiveInByeMoney, assertOriginInVerifiedSet, collectPhysicalOriginIds,
   money, readSupplyCostAmount, readSupplyCostCurrency,
 };

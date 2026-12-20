@@ -117,7 +117,7 @@
       "type": "relation",
       "relation": "manyToOne",
       "target": "api::shipping-origin.shipping-origin",
-      "required": true
+      "required": false
     },
     "categories": {
       "type": "relation",

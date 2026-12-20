@@ -1623,8 +1623,7 @@ export interface ApiProductProduct extends Struct.CollectionTypeSchema {
     shippingOrigin: Schema.Attribute.Relation<
       'manyToOne',
       'api::shipping-origin.shipping-origin'
-    > &
-      Schema.Attribute.Required;
+    >;
     shortDescription: Schema.Attribute.Text;
     slug: Schema.Attribute.UID<'title'> & Schema.Attribute.Required;
     specifications: Schema.Attribute.JSON;
@@ -1846,7 +1845,11 @@ export interface ApiShippingOriginShippingOrigin
     createdAt: Schema.Attribute.DateTime;
     createdBy: Schema.Attribute.Relation<'oneToOne', 'admin::user'> &
       Schema.Attribute.Private;
-    displayName: Schema.Attribute.String & Schema.Attribute.Required;
+    displayName: Schema.Attribute.String &
+      Schema.Attribute.Required &
+      Schema.Attribute.SetMinMaxLength<{
+        maxLength: 200;
+      }>;
     locale: Schema.Attribute.String & Schema.Attribute.Private;
     localizations: Schema.Attribute.Relation<
       'oneToMany',
@@ -1855,7 +1858,10 @@ export interface ApiShippingOriginShippingOrigin
       Schema.Attribute.Private;
     originId: Schema.Attribute.String &
       Schema.Attribute.Required &
-      Schema.Attribute.Unique;
+      Schema.Attribute.Unique &
+      Schema.Attribute.SetMinMaxLength<{
+        maxLength: 50;
+      }>;
     publishedAt: Schema.Attribute.DateTime;
     updatedAt: Schema.Attribute.DateTime;
     updatedBy: Schema.Attribute.Relation<'oneToOne', 'admin::user'> &

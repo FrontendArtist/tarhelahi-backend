@@ -60,7 +60,17 @@ describe('Product supply cost privacy and prepare snapshot (Phase 1)', () => {
     global.strapi = {
       db: {
         query() {
-          return { findOne: async () => ({ purchasePrice: 120000 }) };
+          return {
+            findOne: async () => ({
+              purchasePrice: 120000,
+              shippingOrigin: {
+                id: 12,
+                originId: 'ramsar',
+                displayName: 'رامسر',
+                city: { id: 2, externalId: 573, name: 'رامسر' },
+              },
+            }),
+          };
         },
       },
     };

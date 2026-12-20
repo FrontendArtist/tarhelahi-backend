@@ -7,6 +7,7 @@ const { resolveItem, assertOwnership } = require('./chapterCatalog');
 const stock = require('./stockReservation');
 const shipping = require('./cartShipping');
 const shippingOrigins = require('./shippingOrigins');
+const byeMoneyOrigins = require('./byeMoneyShippingOrigins');
 const pricing = require('./physicalCartQuote');
 
 const SETS_TABLE = 'checkout_reservation_sets';
@@ -242,7 +243,7 @@ function buildParcelFacts(row, quotedParcel) {
   };
 }
 
-async function groupAndPrice(strapi, { buyerExternalUserId, items, couponCode, isPreview, quotedTotalIrrByOrigin, batchId }) {
+async function groupAndPrice(strapi, { buyerExternalUserId, items, couponCode, isPreview, quotedTotalIrrByOrigin, batchId, verifiedOriginIds = null }) {
   let buyer;
   let address;
   try {
@@ -281,6 +282,13 @@ async function groupAndPrice(strapi, { buyerExternalUserId, items, couponCode, i
 
     if (item.type === 'product') {
       const origin = line.origin;
+      if (verifiedOriginIds) {
+        try {
+          pricing.assertOriginInVerifiedSet(verifiedOriginIds, origin.originId, { isMultiOrigin: true, item });
+        } catch (error) {
+          throw mapPricingError(error, batchId, `${ORIGIN_GROUP_PREFIX}${origin.originId}`);
+        }
+      }
       const groupKey = `${ORIGIN_GROUP_PREFIX}${origin.originId}`;
       if (!physicalGroupsMap.has(groupKey)) {
         physicalGroupsMap.set(groupKey, {
@@ -531,6 +539,21 @@ async function preview(strapi, rawInput) {
   const items = validateSelection(rawInput.items);
   const couponCode = normalizeCouponInput(rawInput.couponCode);
 
+  let verifiedOriginIds = null;
+  if (items.some((item) => item.type === 'product')) {
+    try {
+      if (byeMoneyOrigins.isByeMoneyAuthority()) {
+        const originIds = await pricing.collectPhysicalOriginIds(strapi, items, { isMultiOrigin: true });
+        verifiedOriginIds = await pricing.assertPhysicalOriginsActiveInByeMoney(originIds, { isMultiOrigin: true });
+      }
+    } catch (error) {
+      if (error?.status === 503) {
+        throw createBatchError(503, 'BATCH_UNAVAILABLE', error.message, { batchId: null });
+      }
+      throw mapPricingError(error, null);
+    }
+  }
+
   const priced = await groupAndPrice(strapi, {
     buyerExternalUserId,
     items,
@@ -538,6 +561,7 @@ async function preview(strapi, rawInput) {
     isPreview: true,
     quotedTotalIrrByOrigin: new Map(),
     batchId: null,
+    verifiedOriginIds,
   });
 
   return {
@@ -586,6 +610,23 @@ async function prepare(strapi, rawInput) {
     throw createBatchError(409, 'ROUTE_CHANGED', 'انتخاب فعلی دیگر چندمبدأیی نیست. لطفاً پیش‌نمایش سبد را دوباره دریافت کنید.', {
       batchId: reservationSetId,
     });
+  }
+
+  let verifiedOriginIds = null;
+  if (items.some((item) => item.type === 'product')) {
+    try {
+      if (byeMoneyOrigins.isByeMoneyAuthority()) {
+        const originIds = Array.isArray(gate.originIds) && gate.originIds.length > 0
+          ? gate.originIds
+          : await pricing.collectPhysicalOriginIds(strapi, items, { isMultiOrigin: true });
+        verifiedOriginIds = await pricing.assertPhysicalOriginsActiveInByeMoney(originIds, { isMultiOrigin: true });
+      }
+    } catch (error) {
+      if (error?.status === 503) {
+        throw createBatchError(503, 'BATCH_UNAVAILABLE', error.message, { batchId: reservationSetId });
+      }
+      throw mapPricingError(error, reservationSetId);
+    }
   }
 
   const quotedTotalIrrByOrigin = new Map();
@@ -675,6 +716,7 @@ async function prepare(strapi, rawInput) {
       isPreview: false,
       quotedTotalIrrByOrigin,
       batchId: reservationSetId,
+      verifiedOriginIds,
     });
 
     if (priced.internalGroupRows.length === 0) {

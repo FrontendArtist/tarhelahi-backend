@@ -319,6 +319,22 @@ describe('Product variants schema, identity, validation, and cart quote', () => 
 
     const calls = [];
     const strapi = {
+      db: {
+        query: (uid) => ({
+          findOne: async ({ where } = {}) => {
+            if (uid === 'api::shipping-origin.shipping-origin' && Number(where?.id) === 12) {
+              return {
+                id: 12,
+                documentId: 'origin-ramsar',
+                originId: 'ramsar',
+                displayName: 'رامسر',
+                city: { id: 2, externalId: 573, name: 'رامسر' },
+              };
+            }
+            return null;
+          },
+        }),
+      },
       documents: () => ({
         create: async (args) => {
           calls.push(['create', args]);
@@ -375,6 +391,7 @@ describe('Product variants schema, identity, validation, and cart quote', () => 
           data: {
             title: 'پنیر',
             hasVariants: true,
+            shippingOrigin: { id: 12 },
             variants: [{ title: '۱ کیلویی', price: 100, purchasePrice: 400000, purchasePriceCurrency: 'IRR' }],
             publishedAt: '2026-01-01T00:00:00Z',
           },
