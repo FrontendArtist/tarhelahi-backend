@@ -23,6 +23,6 @@ module.exports = {
         isRunning = false;
       }
     },
-    options: { rule: '0 * * * * *' },
+    options: { rule: process.env.GATEWAY_RECOVERY_CRON || '0 */2 * * * *' },
   },
 };

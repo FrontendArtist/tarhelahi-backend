@@ -32,9 +32,7 @@ const REQUIRED_ADMIN_ACTIONS = [
   // Custom admin routes use `auth: { scope: [] }` + `global::is-admin-or-api-token`, so Strapi's
   // users-permissions strategy still requires explicit DB permission entries on admin roles.
   'api::visitor-stat.visitor-stat.stats',
-  'api::order.order.exportExcel',
   'api::order.order.revenueStats',
-  'api::order.order.syncExcel',
   'api::order.order.bulkSettle',
   'api::product.product.reorder',
   'api::shipping-origin.shipping-origin.find',

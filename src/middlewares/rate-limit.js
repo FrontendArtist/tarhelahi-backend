@@ -3,9 +3,27 @@
 const phoneUtils = require('../utils/phoneUtils');
 
 const DEFAULT_WINDOW_MS = 15 * 60 * 1000;
-const DEFAULT_MAX_ENTRIES = 50000;
+const DEFAULT_MAX_ENTRIES = 3000;
+const SWEEP_INTERVAL_MS = 5 * 60 * 1000;
 
 const stores = new Map();
+
+function sweepExpiredEntries(now = Date.now()) {
+  for (const store of stores.values()) {
+    for (const [key, entry] of store.entries()) {
+      if (!entry || entry.resetAt <= now) {
+        store.delete(key);
+      }
+    }
+  }
+}
+
+const sweepTimer = setInterval(() => {
+  sweepExpiredEntries();
+}, SWEEP_INTERVAL_MS);
+if (typeof sweepTimer.unref === 'function') {
+  sweepTimer.unref();
+}
 
 function getStore(storeKey) {
   if (!stores.has(storeKey)) {
@@ -149,6 +167,7 @@ function rateLimitMiddleware(config = {}) {
 }
 
 rateLimitMiddleware.resetRateLimitStores = resetRateLimitStores;
+rateLimitMiddleware.sweepExpiredEntries = sweepExpiredEntries;
 rateLimitMiddleware.getNormalizedPhoneKey = getNormalizedPhoneKey;
 
 module.exports = rateLimitMiddleware;

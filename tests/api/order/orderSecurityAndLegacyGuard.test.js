@@ -1,19 +1,14 @@
 'use strict';
 
-const path = require('node:path');
-const fs = require('node:fs');
 const customOrderRoutes = require('../../../src/api/order/routes/01-custom-order');
 const controllerFactory = require('../../../src/api/order/controllers/order');
 const orderLifecycles = require('../../../src/api/order/content-types/order/lifecycles');
-const excelExportService = require('../../../src/api/order/services/excel-export');
 
 describe('AUDIT-SEC-01 (LOG-001) & AUDIT-LEGACY-01 (LOG-007)', () => {
   describe('01-custom-order.js route auth config', () => {
-    it('requires authentication on export-excel, revenue-stats, sync-excel, and bulk-settle', () => {
+    it('requires authentication on revenue-stats and bulk-settle', () => {
       const protectedPaths = [
-        '/orders/export-excel',
         '/orders/revenue-stats',
-        '/orders/sync-excel',
         '/orders/bulk-settle',
       ];
 
@@ -38,7 +33,7 @@ describe('AUDIT-SEC-01 (LOG-001) & AUDIT-LEGACY-01 (LOG-007)', () => {
       controller = controllerFactory({ strapi: mockStrapi });
     });
 
-    it.each(['exportExcel', 'revenueStats', 'syncExcel', 'bulkSettle'])(
+    it.each(['revenueStats', 'bulkSettle'])(
       'forbids non-admin user on %s',
       async (action) => {
         const ctx = {
@@ -53,50 +48,6 @@ describe('AUDIT-SEC-01 (LOG-001) & AUDIT-LEGACY-01 (LOG-007)', () => {
         expect(ctx.forbidden).toHaveBeenCalledTimes(1);
       }
     );
-  });
-
-  describe('Excel report path outside public/', () => {
-    it('writes default report outside public/ directory', async () => {
-      const originalStrapi = global.strapi;
-      const originalExistsSync = fs.existsSync;
-      const originalMkdirSync = fs.mkdirSync;
-      const originalBuild = excelExportService.buildOrdersWorkbook;
-
-      global.strapi = {
-        db: {
-          query: jest.fn().mockReturnValue({
-            findMany: jest.fn().mockResolvedValue([]),
-          }),
-        },
-      };
-      fs.existsSync = jest.fn().mockReturnValue(true);
-      fs.mkdirSync = jest.fn();
-
-      const writeFileMock = jest.fn().mockResolvedValue(undefined);
-      // Mock exceljs Workbook writeFile via a spy on fs/path check:
-      // generateAndSaveExcelReport calls buildOrdersWorkbook internally, so we test the returned filePath
-      // using a temporary directory via cwd spy.
-      const cwdSpy = jest.spyOn(process, 'cwd').mockReturnValue(path.join(process.cwd(), 'tmp-test-root'));
-      try {
-        // Use a real temp dir so workbook.xlsx.writeFile succeeds cleanly
-        const tmpRoot = fs.mkdtempSync(path.join(require('node:os').tmpdir(), 'excel-sec-'));
-        cwdSpy.mockReturnValue(tmpRoot);
-        fs.existsSync = originalExistsSync;
-        fs.mkdirSync = originalMkdirSync;
-
-        const result = await excelExportService.generateAndSaveExcelReport();
-        expect(result.success).toBe(true);
-        expect(result.filePath).not.toContain(`${path.sep}public${path.sep}`);
-        expect(result.filePath).toContain(`${path.sep}storage${path.sep}exports${path.sep}`);
-
-        fs.rmSync(tmpRoot, { recursive: true, force: true });
-      } finally {
-        cwdSpy.mockRestore();
-        fs.existsSync = originalExistsSync;
-        fs.mkdirSync = originalMkdirSync;
-        global.strapi = originalStrapi;
-      }
-    });
   });
 
   describe('AUDIT-LEGACY-01 (LOG-007) — block course/chapter/paid orders outside ByeMoney cart', () => {

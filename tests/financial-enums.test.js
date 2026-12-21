@@ -9,7 +9,7 @@ const financialEnums = require('../src/services/financialEnums');
 const { asyncLocalStorage } = require('../src/utils/uploadPath');
 const orderLifecycles = require('../src/api/order/content-types/order/lifecycles');
 const attemptLifecycles = require('../src/api/gateway-payment-attempt/content-types/gateway-payment-attempt/lifecycles');
-const excelExport = require('../src/api/order/services/excel-export');
+const revenueStats = require('../src/api/order/services/revenue-stats');
 const physicalStockMiddleware = require('../src/services/physicalStockMiddleware');
 
 const SCHEMA_PATHS = {
@@ -266,9 +266,9 @@ test('migrateFinancialEnums updates legacy English values using metadata and ski
   assert.equal(logs.length, 1);
 });
 
-test('order lifecycles, gateway-payment-attempt lifecycles, excel-export, and physicalStockMiddleware work with Persian enums', async () => {
-  // 1. excel-export calculateRevenueMetrics with Persian statuses
-  const stats = excelExport.calculateRevenueMetrics([
+test('order lifecycles, gateway-payment-attempt lifecycles, revenue-stats, and physicalStockMiddleware work with Persian enums', async () => {
+  // 1. revenue-stats calculateRevenueMetrics with Persian statuses
+  const stats = revenueStats.calculateRevenueMetrics([
     {
       id: 1,
       orderStatus: 'پرداخت شده',

@@ -118,4 +118,48 @@ describe('Visitor-Stat Memory Bounds (M13) & Rate-Limit Middleware (SEC-07)', ()
     }
     expect(next).toHaveBeenCalledTimes(2);
   });
+
+  test('rate-limit sweepExpiredEntries evicts expired entries before hitting maxEntries', async () => {
+    const mw = rateLimitMiddleware({
+      keyPrefix: 'test-sweep',
+      windowMs: 60000,
+      max: 1,
+    });
+    const next = jest.fn(async () => {});
+
+    const ctx1 = {
+      ip: '192.0.2.1',
+      request: { body: {} },
+      set: jest.fn(),
+      status: 200,
+      body: null,
+    };
+    await mw(ctx1, next);
+    expect(ctx1.status).toBe(200);
+
+    // Second immediate request is blocked
+    const ctx2 = {
+      ip: '192.0.2.1',
+      request: { body: {} },
+      set: jest.fn(),
+      status: 200,
+      body: null,
+    };
+    await mw(ctx2, next);
+    expect(ctx2.status).toBe(429);
+
+    // Sweep with a future timestamp removes the entry even while real Date.now() is still inside windowMs
+    rateLimitMiddleware.sweepExpiredEntries(Date.now() + 120000);
+
+    const ctx3 = {
+      ip: '192.0.2.1',
+      request: { body: {} },
+      set: jest.fn(),
+      status: 200,
+      body: null,
+    };
+    await mw(ctx3, next);
+    expect(ctx3.status).toBe(200);
+    expect(next).toHaveBeenCalledTimes(2);
+  });
 });

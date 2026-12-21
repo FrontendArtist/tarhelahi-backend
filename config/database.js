@@ -12,6 +12,11 @@ module.exports = ({ env }) => {
         password: isProduction ? env('DATABASE_PASSWORD') : env('DATABASE_PASSWORD', '123456'),
         ssl: env.bool('DATABASE_SSL', false),
       },
+      pool: {
+        min: env.int('DATABASE_POOL_MIN', 1),
+        max: env.int('DATABASE_POOL_MAX', 5),
+        idleTimeoutMillis: env.int('DATABASE_IDLE_TIMEOUT_MS', 30000),
+      },
       debug: false,
     },
   };

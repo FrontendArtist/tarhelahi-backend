@@ -12,12 +12,12 @@ const { createCoreController } = require('@strapi/strapi').factories;
 const activeSessions = new Map();
 const ONLINE_THRESHOLD_MS = 3 * 60 * 1000; // ۳ دقیقه
 const CLEANUP_THRESHOLD_MS = 10 * 60 * 1000; // ۱۰ دقیقه
-const MAX_ACTIVE_SESSIONS = 10000;
+const MAX_ACTIVE_SESSIONS = 2000;
 
 // ۲. جلوگیری از شمارش مجدد یک فرد در طول همان روز در حافظه رم (با سقف و LRU)
 let currentActiveDay = '';
 const todayVisitorsMap = new Map();
-const MAX_DAILY_VISITORS = 50000;
+const MAX_DAILY_VISITORS = 10000;
 const VISITOR_ID_REGEX = /^[a-zA-Z0-9_-]{1,64}$/;
 
 /**
