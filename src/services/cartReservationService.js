@@ -147,6 +147,9 @@ function mapPricingError(error, batchId = null, groupKey = null) {
   if (error?.status === 404) {
     return createBatchError(404, 'BATCH_NOT_FOUND', error.message || 'رزرو یافت نشد.', { batchId });
   }
+  if (!error?.status && !error?.lineError && !error?.reason) {
+    return error;
+  }
   return createBatchError(error?.status || 409, 'BATCH_CONFLICT', error?.message || 'تعارض در رزرو گروهی.', { batchId, lines: lineEntry });
 }
 

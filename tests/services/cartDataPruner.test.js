@@ -175,4 +175,79 @@ describe('cartDataPruner', () => {
     expect(result).toEqual({ pruned: 0, skipped: 'revision_mismatch' });
     expect(updateMock).not.toHaveBeenCalled();
   });
+
+  it('rethrows database errors from findOne, update, and FOR UPDATE lock instead of returning pruned: 0', async () => {
+    const dbErr = Object.assign(new Error('relation up_users failed'), { code: '42P01' });
+
+    const strapiFindErr = {
+      log: { error: jest.fn(), warn: jest.fn() },
+      db: {
+        query: () => ({
+          findOne: jest.fn().mockRejectedValue(dbErr),
+          update: jest.fn(),
+        }),
+      },
+    };
+    await expect(
+      pruneCommittedItemsFromUserCartData(strapiFindErr, 'user-doc-1', [{ type: 'course', externalId: 'c-1' }]),
+    ).rejects.toBe(dbErr);
+    expect(strapiFindErr.log.error).toHaveBeenCalled();
+
+    const updateErr = Object.assign(new Error('write failed'), { code: 'XX000' });
+    const strapiUpdateErr = {
+      log: { error: jest.fn(), warn: jest.fn() },
+      db: {
+        query: () => ({
+          findOne: jest.fn().mockResolvedValue({
+            id: 42,
+            cartData: {
+              state: { items: [{ type: 'course', id: 1, documentId: 'c-1', price: 100, quantity: 1 }] },
+            },
+          }),
+          update: jest.fn().mockRejectedValue(updateErr),
+        }),
+      },
+    };
+    await expect(
+      pruneCommittedItemsFromUserCartData(strapiUpdateErr, 'user-doc-1', [{ type: 'course', externalId: 'c-1' }]),
+    ).rejects.toBe(updateErr);
+    expect(strapiUpdateErr.log.error).toHaveBeenCalled();
+
+    const lockErr = Object.assign(new Error('lock timeout'), { code: '55P03' });
+    const strapiLockErr = {
+      log: { error: jest.fn(), warn: jest.fn() },
+      db: {
+        metadata: {
+          get: () => ({ tableName: 'up_users', attributes: { documentId: { columnName: 'document_id' } } }),
+        },
+        query: () => ({ findOne: jest.fn(), update: jest.fn() }),
+      },
+    };
+    const trx = jest.fn(() => ({
+      where: jest.fn(() => ({
+        forUpdate: jest.fn(() => ({
+          select: jest.fn().mockRejectedValue(lockErr),
+        })),
+      })),
+    }));
+    await expect(
+      pruneCommittedItemsFromUserCartData(strapiLockErr, 'user-doc-1', [{ type: 'course', externalId: 'c-1' }], { trx }),
+    ).rejects.toBe(lockErr);
+    expect(strapiLockErr.log.error).toHaveBeenCalled();
+  });
+
+  it('returns pruned: 0 cleanly when user or cartData is missing', async () => {
+    const strapi = {
+      log: { error: jest.fn(), warn: jest.fn() },
+      db: {
+        query: () => ({
+          findOne: jest.fn().mockResolvedValue({ id: 42, cartData: null }),
+          update: jest.fn(),
+        }),
+      },
+    };
+    const result = await pruneCommittedItemsFromUserCartData(strapi, 'user-doc-1', [{ type: 'course', externalId: 'c-1' }]);
+    expect(result).toEqual({ pruned: 0 });
+    expect(strapi.log.error).not.toHaveBeenCalled();
+  });
 });

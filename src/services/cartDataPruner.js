@@ -205,10 +205,10 @@ async function pruneCommittedItemsFromUserCartData(strapi, buyerExternalUserId, 
       revision: nextCartData === null ? nextRevision : nextCartData.revision,
     };
   } catch (error) {
-    strapi.log?.warn?.(
+    strapi.log?.error?.(
       `[cartDataPruner] Failed to prune cartData for user ${buyerExternalUserId}: ${error?.message || error}`,
     );
-    return { pruned: 0 };
+    throw error;
   }
 }
 

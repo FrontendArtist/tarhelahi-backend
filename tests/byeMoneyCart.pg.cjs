@@ -352,6 +352,112 @@ test('رزرو و تحویل سبد روی PostgreSQL مستقل', { skip: proce
       assert.equal(reserved.items.length, 2);
       assert.equal((await table('coupons').first()).used_count, 1);
     });
+    await t.test('HF-OWNERSHIP-DB: خطای واقعی PostgreSQL در خواندن مالکیت در پیش‌نمایش و prepare منتشر و rollback می‌شود', async () => {
+      await reset();
+      await knex.raw(`ALTER TABLE "${schema}".orders RENAME TO orders_offline`);
+      try {
+        await assert.rejects(
+          service.preview(strapi, { buyerExternalUserId: 'user-a', externalCourseIds: ['course-a'] }),
+          error => error.code === '42P01',
+        );
+        await assert.rejects(
+          service.prepare(strapi, { ...input(), externalCourseIds: ['course-a'] }),
+          error => error.code === '42P01',
+        );
+        assert.equal((await table('coupons').first()).used_count, 0);
+        assert.equal((await table('carts').select()).length, 0);
+      } finally {
+        await knex.raw(`ALTER TABLE "${schema}".orders_offline RENAME TO orders`);
+      }
+      const reserved = await service.prepare(strapi, { ...input(), externalCourseIds: ['course-a'] });
+      assert.equal(reserved.items.length, 1);
+      assert.equal((await table('coupons').first()).used_count, 1);
+    });
+    await t.test('HF-CART-PRUNER-DB: خطای واقعی PostgreSQL در پاک‌سازی cartData داخل تراکنش commit را rollback می‌کند و تکرار بعدی امن است', async () => {
+      await reset();
+      const initialCartData = {
+        state: {
+          items: [
+            { type: 'course', id: 1, documentId: 'course-a', price: 105, quantity: 1 },
+            { type: 'course', id: 2, documentId: 'course-b', price: 105, quantity: 1 },
+          ],
+          itemsCount: 2,
+          totalPrice: 210,
+        },
+        revision: 2,
+      };
+      await table('users')
+        .whereRaw("payload->>'documentId' = 'user-a'")
+        .update({ payload: knex.raw('payload || ?::jsonb', [JSON.stringify({ cartData: initialCartData })]) });
+
+      const request = { ...input(), externalCourseIds: ['course-a'] };
+      const reserved = await service.prepare(strapi, request);
+      const purchaseIds = [randomUUID()];
+
+      await knex.raw(`
+        CREATE FUNCTION "${schema}".fail_cart_prune() RETURNS trigger AS $$
+        BEGIN
+          IF NEW.payload->'cartData' IS DISTINCT FROM OLD.payload->'cartData' THEN
+            RAISE EXCEPTION 'forced cartData prune failure' USING ERRCODE = 'P0001';
+          END IF;
+          RETURN NEW;
+        END;
+        $$ LANGUAGE plpgsql;
+        CREATE TRIGGER trg_fail_cart_prune BEFORE UPDATE ON "${schema}".users
+        FOR EACH ROW EXECUTE FUNCTION "${schema}".fail_cart_prune();
+      `);
+
+      try {
+        await assert.rejects(
+          service.transition(strapi, {
+            cartId: request.cartId,
+            buyerExternalUserId: 'user-a',
+            action: 'commit',
+            purchaseIds,
+          }),
+          error => error.code === 'P0001' && /forced cartData prune failure/.test(error.message),
+        );
+      } finally {
+        await knex.raw(`DROP TRIGGER IF EXISTS trg_fail_cart_prune ON "${schema}".users`);
+        await knex.raw(`DROP FUNCTION IF EXISTS "${schema}".fail_cart_prune()`);
+      }
+
+      const cartAfterFail = await table('carts').where({ cart_id: reserved.cartId }).first();
+      assert.equal(cartAfterFail.payload.state, 'reserved');
+      assert.equal((await table('logs').select()).length, 0);
+      const userAfterFail = await table('users').whereRaw("payload->>'documentId' = 'user-a'").first();
+      assert.equal(userAfterFail.payload.courses.length, 0);
+      assert.equal(userAfterFail.payload.cartData.state.items.length, 2);
+
+      const committed = await service.transition(strapi, {
+        cartId: request.cartId,
+        buyerExternalUserId: 'user-a',
+        action: 'commit',
+        purchaseIds,
+      });
+      assert.equal(committed.success, true);
+
+      const cartAfterSuccess = await table('carts').where({ cart_id: reserved.cartId }).first();
+      assert.equal(cartAfterSuccess.payload.state, 'committed');
+      assert.equal((await table('logs').select()).length, 1);
+      const userAfterSuccess = await table('users').whereRaw("payload->>'documentId' = 'user-a'").first();
+      assert.deepEqual(
+        userAfterSuccess.payload.cartData.state.items.map(item => item.documentId),
+        ['course-b'],
+      );
+      assert.equal(userAfterSuccess.payload.cartData.revision, 3);
+
+      const repeated = await service.transition(strapi, {
+        cartId: request.cartId,
+        buyerExternalUserId: 'user-a',
+        action: 'commit',
+        purchaseIds,
+      });
+      assert.equal(repeated.success, true);
+      assert.equal((await table('logs').select()).length, 1);
+      const userAfterRepeat = await table('users').whereRaw("payload->>'documentId' = 'user-a'").first();
+      assert.equal(userAfterRepeat.payload.cartData.revision, 3);
+    });
   } finally {
     await knex.raw('DROP SCHEMA ?? CASCADE', [schema]); await knex.destroy();
   }
