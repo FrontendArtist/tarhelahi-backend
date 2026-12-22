@@ -543,6 +543,10 @@ test('SHIP-FACTS-B2 prepare-facts روی PostgreSQL واقعی', {
       assert.equal(mixed.destinationCityCode, '1001');
       assert.equal(mixed.items.length, 2);
       assert.deepEqual(mixed.items.map((i) => i.type), ['course', 'product']);
+      assert.equal(mixed.totals.goodsSubtotalAfterItemDiscountInNoor, 2300);
+      const physicalSubtotal = mixed.items.filter((i) => i.type === 'product')
+        .reduce((sum, i) => sum + i.basePriceInNoor * i.quantity - i.itemDiscountInNoor, 0);
+      assert.equal(physicalSubtotal, 1800);
       assert.equal('declaredValueIrr' in mixed.items[1].parcel, false);
       assert.equal('shippingOriginCityId' in mixed, false);
       assert.equal('shippingAmountInNoor' in mixed, false);
@@ -575,6 +579,17 @@ test('SHIP-FACTS-B2 prepare-facts روی PostgreSQL واقعی', {
       assert.equal(await table('byemoney_carts').count({ c: '*' }).first().then((r) => Number(r.c)), 0);
       assert.equal(await table(stock.RESERVATION_TABLE).count({ c: '*' }).first().then((r) => Number(r.c)), 0);
       assert.equal((await table('coupons').where({ code: 'ONE10' }).first()).used_count, 0);
+      await assert.rejects(
+        () => checkoutFactsService.prepareCart(strapi, {
+          cartId: randomUUID(), buyerExternalUserId: 'buyer-1',
+          items: [
+            { type: 'product', externalId: 'prod-a', quantity: 1 },
+            { type: 'product', externalId: 'prod-b', quantity: 1 },
+          ],
+          couponCode: 'UNKNOWN',
+        }),
+        (err) => err.status === 409 && err.code === 'CART_CONFLICT' && err.reason === 'MULTIPLE_ORIGINS',
+      );
     });
 
     await t.test('retry idempotent پس از تغییر قیمت، اتمام موجودی، اتمام کوپن و تغییر آدرس', async () => {

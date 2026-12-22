@@ -181,9 +181,9 @@ function makeSimpleMockStrapi({ existingCart = null, buyer = makeBuyer(), course
 }
 
 describe('SHIP-FACTS-B2 route, controller, validation and guards', () => {
-  test('registers POST /integrations/byemoney/v1/carts/prepare-facts with service-auth policy and auth:false', () => {
+  test('registers POST /integrations/byemoney/v1/carts/facts/prepare with service-auth policy and auth:false', () => {
     const route = integrationRoutes.routes.find(
-      (r) => r.path === '/integrations/byemoney/v1/carts/prepare-facts',
+      (r) => r.path === '/integrations/byemoney/v1/carts/facts/prepare',
     );
     expect(route).toBeDefined();
     expect(route.method).toBe('POST');

@@ -274,6 +274,7 @@ async function collectCheckoutFacts(
     address = null,
     batchId = null,
     checkStock = true,
+    expectedRoute = null,
   },
 ) {
   let resolvedBuyer = buyer;
@@ -359,6 +360,34 @@ async function collectCheckoutFacts(
       originLabel: null,
       entries: digitalEntries,
     });
+  }
+
+  const route = physicalGroupsMap.size >= 2 ? 'Batch' : 'Cart';
+  if (expectedRoute && route !== expectedRoute) {
+    if (expectedRoute === 'Cart') {
+      throw createCartError(409, 'CART_CONFLICT', 'اقلام فیزیکی سبد از بیش از یک مبدأ ارسال هستند و باید از مسیر رزرو گروهی استفاده شود.', {
+        reason: 'MULTIPLE_ORIGINS',
+      });
+    }
+    throw createBatchError(409, 'ROUTE_CHANGED', 'انتخاب فعلی دیگر چندمبدأیی نیست. لطفاً پیش‌نمایش سبد را دوباره دریافت کنید.', { batchId });
+  }
+
+  // هویت خرید در بای‌مانی در هر سفارش بر اساس externalId است، نه نوع قلم.
+  const orderEntries = route === 'Cart'
+    ? [allCouponEntries]
+    : orderedGroups.map((group) => group.entries);
+  for (const entries of orderEntries) {
+    const ids = new Set();
+    const courseIds = new Set(entries.filter(({ row }) => row.type === 'course').map(({ row }) => row.externalId));
+    for (const { row, groupKey } of entries) {
+      if (ids.has(row.externalId) || (row.type === 'course_chapter' && courseIds.has(row.parentExternalId))) {
+        throw createBatchError(409, 'BATCH_CONFLICT', 'اقلام انتخاب‌شده دارای هویت خرید مشترک یا تداخل دوره و فصل هستند.', {
+          batchId,
+          lines: [{ type: row.type, externalId: row.externalId, groupKey, reason: 'OVERLAPPING_ITEMS' }],
+        });
+      }
+      ids.add(row.externalId);
+    }
   }
 
   // Coupon is validated ONCE on the sorted union of all items (deterministic ordinal order by type, externalId).
@@ -466,9 +495,6 @@ async function collectCheckoutFacts(
   if (sumOriginal - sumItemDiscount - sumCouponDiscount !== sumNetTotal) {
     throw createBatchError(409, 'BATCH_CONFLICT', 'جمع مبالغ سفارش هم‌خوان نیست.', { batchId });
   }
-
-  const physicalGroupCount = groups.filter((g) => !g.isDigital).length;
-  const route = physicalGroupCount >= 2 ? 'Batch' : 'Cart';
 
   return {
     route,
@@ -592,14 +618,22 @@ function normalizeOptionalExpiresAt(value) {
   if (value === undefined || value === null) {
     return null;
   }
-  if (typeof value !== 'string' || !value.trim()) {
-    throw createCartError(400, 'CART_INVALID', 'زمان انقضای رزرو معتبر نیست.');
-  }
-  const parsed = new Date(value);
-  if (Number.isNaN(parsed.getTime())) {
+  const parsed = parseUtcExpiry(value);
+  if (!parsed) {
     throw createCartError(400, 'CART_INVALID', 'زمان انقضای رزرو معتبر نیست.');
   }
   return parsed;
+}
+
+function parseUtcExpiry(value) {
+  if (typeof value !== 'string' || !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,7})?(?:Z|\+00:00)$/.test(value)) {
+    return null;
+  }
+  const parsed = new Date(value);
+  // Date ممکن است روز نامعتبر ماه یا ساعت ۲۴ را به روز بعد تبدیل کند.
+  return Number.isFinite(parsed.getTime()) && parsed.toISOString().slice(0, 19) === value.slice(0, 19)
+    ? parsed
+    : null;
 }
 
 function validatePrepareCartInput(rawInput) {
@@ -703,15 +737,10 @@ async function prepareCart(strapi, rawInput) {
         isPreview: false,
         checkStock: false,
         batchId: null,
+        expectedRoute: 'Cart',
       });
     } catch (error) {
       throw toSingleCartError(error, items);
-    }
-
-    if (facts.route !== 'Cart') {
-      throw createCartError(409, 'CART_CONFLICT', 'اقلام فیزیکی سبد از بیش از یک مبدأ ارسال هستند و باید از مسیر رزرو گروهی استفاده شود.', {
-        reason: 'MULTIPLE_ORIGINS',
-      });
     }
 
     let effectiveExpiryMs = now.getTime() + stock.RESERVATION_TTL_MS;
@@ -876,6 +905,8 @@ async function transitionFactsCart(strapi, trx, cart, input, action) {
         });
       }
     }
+    await stock.lockProducts(trx, (snapshot.items || []).filter((item) => item.type === 'product')
+      .sort((left, right) => pricing.compareItems(left, right)));
     await assertFactsCartAvailable(strapi, snapshot);
     if (hasPhysical) {
       await stock.transition(strapi, trx, cart.cartId, 'check');
@@ -959,8 +990,8 @@ function normalizeRequiredExpiresAt(value, batchId = null) {
   if (typeof value !== 'string' || !value.trim()) {
     throw createBatchError(400, 'BATCH_INVALID', 'زمان انقضای رزرو الزامی است.', { batchId });
   }
-  const parsed = new Date(value);
-  if (Number.isNaN(parsed.getTime())) {
+  const parsed = parseUtcExpiry(value);
+  if (!parsed) {
     throw createBatchError(400, 'BATCH_INVALID', 'زمان انقضای رزرو معتبر نیست.', { batchId });
   }
   return parsed;
@@ -1076,6 +1107,7 @@ async function prepareReservationSet(strapi, rawInput) {
       isPreview: false,
       checkStock: false,
       batchId: reservationSetId,
+      expectedRoute: 'Batch',
     });
 
     if (facts.groups.length === 0) {
@@ -1083,12 +1115,6 @@ async function prepareReservationSet(strapi, rawInput) {
         batchId: reservationSetId,
       });
     }
-    if (facts.route !== 'Batch') {
-      throw createBatchError(409, 'ROUTE_CHANGED', 'انتخاب فعلی دیگر چندمبدأیی نیست. لطفاً پیش‌نمایش سبد را دوباره دریافت کنید.', {
-        batchId: reservationSetId,
-      });
-    }
-
     let effectiveExpiryMs = Math.min(requestedExpiresAt.getTime(), now.getTime() + stock.RESERVATION_TTL_MS);
     const quoteVersion = randomUUID();
     const cartRepo = strapi.db.query(CART_UID);

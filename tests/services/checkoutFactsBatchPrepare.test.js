@@ -192,9 +192,9 @@ function makeMockStrapi({ existingSet = null, buyer = makeBuyer(), products = []
 }
 
 describe('SHIP-FACTS-B3 route, controller, validation, guards and batch-facts-v1 compatibility', () => {
-  test('registers POST /integrations/byemoney/v1/cart-reservations/prepare-facts with service-auth policy and auth:false', () => {
+  test('registers POST /integrations/byemoney/v1/cart-reservations/facts/prepare with service-auth policy and auth:false', () => {
     const route = integrationRoutes.routes.find(
-      (r) => r.path === '/integrations/byemoney/v1/cart-reservations/prepare-facts',
+      (r) => r.path === '/integrations/byemoney/v1/cart-reservations/facts/prepare',
     );
     expect(route).toBeDefined();
     expect(route.method).toBe('POST');

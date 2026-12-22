@@ -881,6 +881,14 @@ function extractBatchGroups(snapshot) {
   }));
 }
 
+// همهٔ گروه‌ها یک تراکنش‌اند؛ قفل محصولات باید مستقل از ترتیب مبدأ و UUID رزرو باشد.
+async function lockGroupProducts(trx, groups) {
+  const ids = [...new Set(groups.flatMap((group) => group.items)
+    .filter((item) => item.type === 'product')
+    .map((item) => item.externalId))].sort();
+  await stock.lockProducts(trx, ids.map((externalId) => ({ externalId })));
+}
+
 async function check(strapi, rawInput) {
   assertAllowedKeys(rawInput, 'check');
   const reservationSetId = normalizeUuid(rawInput.reservationSetId, 'شناسهٔ مجموعه رزرو');
@@ -926,6 +934,7 @@ async function check(strapi, rawInput) {
     if (groups.length === 0) {
       throw createBatchError(409, 'BATCH_CONFLICT', 'اطلاعات گروه‌های رزرو ناقص است.', { batchId: reservationSetId });
     }
+    await lockGroupProducts(trx, groups);
     for (const group of groups) {
       if (!group?.reservationId) {
         throw createBatchError(409, 'BATCH_CONFLICT', 'اطلاعات رزرو گروه ناقص است.', { batchId: reservationSetId });
@@ -1121,6 +1130,7 @@ async function commit(strapi, rawInput) {
     for (const group of groupsByReservation) {
       await stock.lock(trx, CART_LOCK, group.reservationId);
     }
+    await lockGroupProducts(trx, normalizedGroups);
 
     for (const group of normalizedGroups) {
       const cart = await cartRepo.findOne({ where: { cartId: group.reservationId } });
@@ -1249,6 +1259,9 @@ async function release(strapi, rawInput) {
 
     for (const member of members) {
       await stock.lock(trx, CART_LOCK, member.reservation_id);
+    }
+    await lockGroupProducts(trx, extractBatchGroups(parseJson(setRow.snapshot)));
+    for (const member of members) {
       if (!member.is_digital) {
         try {
           await stock.transition(strapi, trx, member.reservation_id, 'release');

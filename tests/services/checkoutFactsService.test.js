@@ -196,10 +196,10 @@ function makeProduct(overrides = {}) {
   };
 }
 
-describe('POST /api/integrations/byemoney/v1/checkout-facts/preview route & controller', () => {
+describe('POST /api/integrations/byemoney/v1/cart-facts/preview route & controller', () => {
   test('route is registered with service authentication and auth: false', () => {
     const route = integrationRoutes.routes.find(
-      (r) => r.method === 'POST' && r.path === '/integrations/byemoney/v1/checkout-facts/preview',
+      (r) => r.method === 'POST' && r.path === '/integrations/byemoney/v1/cart-facts/preview',
     );
     expect(route).toBeDefined();
     expect(route.handler).toBe('integration.previewCheckoutFacts');
@@ -323,6 +323,78 @@ describe('checkoutFactsService.preview validation & prohibited side effects', ()
 });
 
 describe('checkoutFactsService grouping, pricing, coupon reconciliation, and address handling', () => {
+  test('rejects full course and its chapter together before evaluating coupon', async () => {
+    const chapterId = '11111111-1111-4111-8111-111111111111';
+    const course = {
+      id: 10, documentId: 'course-1', title: 'Course', price: 500,
+      isChaptered: true, publishedAt: '2026-01-01T00:00:00Z',
+      chapters: [{ id: 101, integrationId: chapterId, title: 'Chapter', price: 300 }],
+    };
+    const strapi = makeStrapiMock({ buyer: makeBuyer(), courses: [course] });
+    await expect(checkoutFactsService.preview(strapi, {
+      buyerExternalUserId: 'buyer-doc-1',
+      items: [
+        { type: 'course', externalId: 'course-1', quantity: 1 },
+        { type: 'course_chapter', externalId: chapterId, quantity: 1 },
+      ],
+      couponCode: 'INVALID',
+    })).rejects.toMatchObject({
+      code: 'BATCH_CONFLICT', lines: [{ reason: 'OVERLAPPING_ITEMS', externalId: chapterId }],
+    });
+    expect(strapi.__mocks.validateAndCalculate).not.toHaveBeenCalled();
+  });
+
+  test('rejects same externalId only when it would share one order', async () => {
+    const course = { id: 10, documentId: 'prod-alpha-1', title: 'Course', price: 500, publishedAt: '2026-01-01T00:00:00Z' };
+    const strapi = makeStrapiMock({
+      buyer: makeBuyer(), courses: [course],
+      products: [makeProduct(), makeProduct({ id: 2, documentId: 'prod-beta', shippingOrigin: { originId: 'beta' } })],
+      inventory: { 'prod-alpha-1': 5, 'prod-beta': 5 },
+    });
+    const items = [
+      { type: 'course', externalId: 'prod-alpha-1', quantity: 1 },
+      { type: 'product', externalId: 'prod-alpha-1', quantity: 1 },
+    ];
+    const request = { buyerExternalUserId: 'buyer-doc-1', items, couponCode: 'SAVE' };
+    await expect(checkoutFactsService.preview(strapi, request)).rejects.toMatchObject({ code: 'BATCH_CONFLICT' });
+    expect(strapi.__mocks.validateAndCalculate).not.toHaveBeenCalled();
+    const batch = await checkoutFactsService.preview(strapi, {
+      ...request, items: [...items, { type: 'product', externalId: 'prod-beta', quantity: 1 }],
+    });
+    expect(batch.route).toBe('Batch');
+    expect(batch.groups).toHaveLength(3);
+  });
+
+  test('route mismatch takes priority over an invalid coupon before reservation', async () => {
+    const strapi = makeStrapiMock({
+      buyer: makeBuyer(), products: [makeProduct()], inventory: { 'prod-alpha-1': 5 },
+      couponResult: { valid: false },
+    });
+    await expect(checkoutFactsService.collectCheckoutFacts(strapi, {
+      buyerExternalUserId: 'buyer-doc-1', expectedRoute: 'Batch',
+      items: [{ type: 'product', externalId: 'prod-alpha-1', quantity: 1 }], couponCode: 'INVALID',
+    })).rejects.toMatchObject({ code: 'ROUTE_CHANGED' });
+    expect(strapi.__mocks.validateAndCalculate).not.toHaveBeenCalled();
+  });
+
+  test.each(['2030-01-01', '2030-02-30T00:00:00Z', '2030-01-01T00:00:00', '2030-01-01T00:00:00+03:30'])(
+    'rejects non-UTC or invalid expiry %s on both prepare contracts', (expiresAtUtc) => {
+      const id = '11111111-1111-4111-8111-111111111111';
+      const request = { buyerExternalUserId: 'buyer-doc-1', items: [{ type: 'course', externalId: 'course-1', quantity: 1 }], expiresAtUtc };
+      expect(() => checkoutFactsService.validatePrepareCartInput({ ...request, cartId: id })).toThrow();
+      expect(() => checkoutFactsService.validatePrepareReservationSetInput({ ...request, reservationSetId: id })).toThrow();
+    },
+  );
+
+  test.each(['2030-01-01T00:00:00Z', '2030-01-01T00:00:00.1234567+00:00'])(
+    'accepts valid UTC expiry %s on both prepare contracts', (expiresAtUtc) => {
+      const id = '11111111-1111-4111-8111-111111111111';
+      const request = { buyerExternalUserId: 'buyer-doc-1', items: [{ type: 'course', externalId: 'course-1', quantity: 1 }], expiresAtUtc };
+      expect(checkoutFactsService.validatePrepareCartInput({ ...request, cartId: id }).requestedExpiresAt).toBeInstanceOf(Date);
+      expect(checkoutFactsService.validatePrepareReservationSetInput({ ...request, reservationSetId: id }).requestedExpiresAt).toBeInstanceOf(Date);
+    },
+  );
+
   test('multi-origin physical + digital items produce Batch route with strict origin grouping and exact totals', async () => {
     const prodRamsar = makeProduct({
       id: 1,

@@ -16,7 +16,7 @@ const stockMigration = require('../database/migrations/2026.10.22T12.00.00.physi
 const returnsMigration = require('../database/migrations/2026.11.03T12.00.00.physical-stock-returns');
 const setsMigration = require('../database/migrations/2026.12.19T12.00.00.checkout-reservation-sets');
 
-test('SHIP-FACTS-B3 cart-reservations/prepare-facts روی PostgreSQL واقعی', {
+test('SHIP-FACTS-B3 cart-reservations/facts/prepare روی PostgreSQL واقعی', {
   skip: process.env.CHECKOUT_FACTS_BATCH_PG_TESTS !== '1',
 }, async (t) => {
   const local = require('dotenv').config({ quiet: true }).parsed || {};
@@ -630,6 +630,62 @@ test('SHIP-FACTS-B3 cart-reservations/prepare-facts روی PostgreSQL واقعی
       assert.equal(Number((await table('byemoney_carts').count({ c: '*' }).first()).c), 0);
       assert.equal(Number((await table(stock.RESERVATION_TABLE).count({ c: '*' }).first()).c), 0);
       assert.equal((await table('coupons').where({ code: 'BATCH1' }).first()).used_count, 0);
+      await assert.rejects(
+        () => checkoutFactsService.prepareReservationSet(strapi, {
+          reservationSetId: randomUUID(), buyerExternalUserId: 'buyer-1',
+          items: cases[0], couponCode: 'UNKNOWN', expiresAtUtc: future(),
+        }),
+        (err) => err.status === 409 && err.code === 'ROUTE_CHANGED',
+      );
+    });
+
+    await t.test('ترتیب سراسری قفل محصولات در check/commit/release و رقابت با prepare', async () => {
+      const items = [
+        { type: 'product', externalId: 'prod-a', quantity: 1 },
+        { type: 'product', externalId: 'prod-b', quantity: 1 },
+      ];
+      for (const action of ['check', 'commit', 'release']) {
+        for (const concurrent of [false, true]) {
+          await reset({ stockA: 5, stockB: 5 });
+          // ترتیب مبدأها عمداً خلاف ترتیب شناسهٔ کالا است.
+          await table('products').where({ document_id: 'prod-a' }).update({ origin_id: 'beta' });
+          await table('products').where({ document_id: 'prod-b' }).update({ origin_id: 'alpha' });
+          const request = {
+            reservationSetId: randomUUID(), buyerExternalUserId: 'buyer-1', items, expiresAtUtc: future(),
+          };
+          const prepared = await checkoutFactsService.prepareReservationSet(strapi, request);
+          const transition = {
+            reservationSetId: request.reservationSetId, buyerExternalUserId: 'buyer-1',
+            ...(action === 'release' ? {} : { quoteVersion: prepared.quoteVersion }),
+            ...(action === 'commit' ? {
+              groups: prepared.groups.map((g) => ({
+                groupKey: g.groupKey, reservationId: g.reservationId,
+                cartId: randomUUID(), purchaseIds: g.items.map(() => randomUUID()),
+              })),
+            } : {}),
+          };
+          if (concurrent) {
+            await Promise.all([
+              cartReservationService[action](strapi, transition),
+              checkoutFactsService.prepareReservationSet(strapi, {
+                ...request, reservationSetId: randomUUID(), buyerExternalUserId: 'buyer-2',
+              }),
+            ]);
+          } else {
+            recordedLocks = [];
+            await cartReservationService[action](strapi, transition);
+            assert.deepEqual(recordedLocks.filter(([kind]) => kind === 'PRODUCT').slice(0, 2),
+              [['PRODUCT', 'prod-a'], ['PRODUCT', 'prod-b']], action);
+            recordedLocks = null;
+          }
+          const expectedState = { check: 'reserved', commit: 'committed', release: 'released' }[action];
+          assert.equal((await table(setsMigration.SETS_TABLE).where({ reservation_set_id: request.reservationSetId }).first()).state, expectedState);
+          const expectedStock = 5 - (action === 'release' ? 0 : 1) - (concurrent ? 1 : 0);
+          for (const document_id of ['prod-a', 'prod-b']) {
+            assert.equal((await table(stock.INVENTORY_TABLE).where({ document_id }).first()).available_quantity, expectedStock);
+          }
+        }
+      }
     });
 
     await t.test('rollback اتمی هنگام شکست یک قلم در مبدأ دوم یا خطای مصرف کوپن', async () => {
