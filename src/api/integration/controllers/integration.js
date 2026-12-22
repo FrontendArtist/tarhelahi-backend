@@ -6,9 +6,22 @@ const byeMoneyPurchaseService = require('../../../services/byeMoneyPurchaseServi
  * ByeMoney <-> TarhElahi Integration Controller (v1)
  * Strict service-to-service read and webhook endpoints for ByeMoney.
  */
+const FACTS_CART_CONFLICT_REASONS = new Set([
+  'ORIGIN_INVALID',
+  'COUPON_INVALID',
+  'RESERVATION_EXPIRED',
+  'MISSING_BOX',
+  'MISSING_WEIGHT',
+  'INVALID_SUPPLY_COST',
+  'INVALID_SUPPLY_COST_CURRENCY',
+  'RELEASED',
+  'LEGACY_FACTS_CONFLICT',
+]);
+
 function cartErrorBody(error) {
   const { SHIPPING_CONFLICT_REASONS } = require('../../../services/cartShipping');
-  const reason = error.code === 'CART_CONFLICT' && SHIPPING_CONFLICT_REASONS.includes(error.reason)
+  const reason = error.code === 'CART_CONFLICT' &&
+    (SHIPPING_CONFLICT_REASONS.includes(error.reason) || FACTS_CART_CONFLICT_REASONS.has(error.reason))
     ? error.reason
     : null;
   return {
@@ -174,10 +187,61 @@ module.exports = {
     }
   },
   previewReservationSet: ctx => reservationSetAction(ctx, 'preview'),
+  async previewCheckoutFacts(ctx) {
+    try {
+      const body = ctx.request.body;
+      if (!body || typeof body !== 'object' || Array.isArray(body)) {
+        ctx.status = 400;
+        ctx.body = { code: 'BATCH_INVALID', error: 'بدنهٔ درخواست معتبر نیست.', batchId: null, lines: [] };
+        return;
+      }
+      const service = require('../../../services/checkoutFactsService');
+      ctx.set('Cache-Control', 'no-store');
+      ctx.body = await service.preview(strapi, body);
+    } catch (error) {
+      if (!error.status) throw error;
+      ctx.status = error.status;
+      ctx.body = reservationErrorBody(error, null);
+    }
+  },
   prepareReservationSet: ctx => reservationSetAction(ctx, 'prepare'),
+  async prepareFactsReservationSet(ctx) {
+    try {
+      const body = ctx.request.body;
+      if (!body || typeof body !== 'object' || Array.isArray(body)) {
+        ctx.status = 400;
+        ctx.body = { code: 'BATCH_INVALID', error: 'بدنهٔ درخواست معتبر نیست.', batchId: null, lines: [] };
+        return;
+      }
+      const service = require('../../../services/checkoutFactsService');
+      ctx.set('Cache-Control', 'no-store');
+      ctx.body = await service.prepareReservationSet(strapi, body);
+    } catch (error) {
+      if (!error.status) throw error;
+      ctx.status = error.status;
+      ctx.body = reservationErrorBody(error, ctx.request?.body?.reservationSetId ?? null);
+    }
+  },
   checkReservationSet: ctx => reservationSetAction(ctx, 'check'),
   commitReservationSet: ctx => reservationSetAction(ctx, 'commit'),
   releaseReservationSet: ctx => reservationSetAction(ctx, 'release'),
+  async prepareFactsCart(ctx) {
+    try {
+      const body = ctx.request.body;
+      if (!body || typeof body !== 'object' || Array.isArray(body)) {
+        ctx.status = 400;
+        ctx.body = { code: 'CART_INVALID', error: 'بدنهٔ درخواست معتبر نیست.' };
+        return;
+      }
+      const service = require('../../../services/checkoutFactsService');
+      ctx.set('Cache-Control', 'no-store');
+      ctx.body = await service.prepareCart(strapi, body);
+    } catch (error) {
+      if (!error.status) throw error;
+      ctx.status = error.status;
+      ctx.body = cartErrorBody(error);
+    }
+  },
   prepareCart: ctx => cartAction(ctx, 'prepare'),
   checkCart: ctx => cartAction(ctx, 'check'),
   commitCart: ctx => cartAction(ctx, 'commit'),

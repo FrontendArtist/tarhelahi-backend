@@ -192,6 +192,13 @@ async function prepare(strapi, input) {
       if (existing.snapshot?.reservationSetId) {
         fail('این رزرو عضو یک خرید چندمبدأیی است و فقط از مسیر مجموعه مدیریت می‌شود.');
       }
+      if (existing.snapshot?.contractVersion === 'facts-v1' || existing.snapshot?.contractVersion === 'batch-facts-v1') {
+        const conflict = new Error('شناسهٔ سبد متعلق به قرارداد facts است و با مسیر legacy سازگار نیست.');
+        conflict.status = 409;
+        conflict.code = 'CART_CONFLICT';
+        conflict.reason = 'LEGACY_FACTS_CONFLICT';
+        throw conflict;
+      }
       if (existing.fingerprint !== fingerprint || existing.state === 'released') {
         fail('شناسهٔ سبد با درخواست قبلی سازگار نیست.');
       }
@@ -232,6 +239,25 @@ async function transition(strapi, input, action) {
     }
     if (cart?.snapshot?.reservationSetId) {
       fail('این رزرو عضو یک خرید چندمبدأیی است و فقط از مسیر مجموعه مدیریت می‌شود.');
+    }
+    if (cart?.snapshot?.contractVersion === 'facts-v1') {
+      const wasCommitted = cart.state === 'committed';
+      const factsResult = await require('./checkoutFactsService').transitionFactsCart(strapi, trx, cart, input, action);
+      if (action === 'commit' && !wasCommitted) {
+        committedNotification = {
+          cartId: input.cartId,
+          buyerExternalUserId: input.buyerExternalUserId,
+          items: cart.snapshot?.items || [],
+        };
+      }
+      return factsResult;
+    }
+    if (cart?.snapshot?.contractVersion === 'batch-facts-v1') {
+      const conflict = new Error('این رزرو عضو یک خرید چندمبدأیی است و فقط از مسیر مجموعه مدیریت می‌شود.');
+      conflict.status = 409;
+      conflict.code = 'CART_CONFLICT';
+      conflict.reason = 'LEGACY_FACTS_CONFLICT';
+      throw conflict;
     }
     if (cart?.snapshot?.contractVersion === 'physical-v1') {
       const wasCommitted = cart.state === 'committed';

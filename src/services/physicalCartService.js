@@ -68,15 +68,22 @@ async function prepare(strapi, input) {
   validate(input, true);
   const items = pricing.selection(input);
   const hasPhysical = items.some((item) => item.type === 'product');
-  // استعلام پستکس و اعتبارسنجی بای‌مانی بیرون از قفل است.
-  const gate = await pricing.shippingGate(strapi, input, items);
   const stored = hasPhysical
     ? await strapi.db.query(UID).findOne({ where: { cartId: input.cartId } })
     : null;
+  if (stored?.snapshot?.contractVersion === 'facts-v1' || stored?.snapshot?.contractVersion === 'batch-facts-v1') {
+    const conflict = new Error('شناسهٔ سبد متعلق به قرارداد facts است و با مسیر legacy سازگار نیست.');
+    conflict.status = 409;
+    conflict.code = 'CART_CONFLICT';
+    conflict.reason = 'LEGACY_FACTS_CONFLICT';
+    throw conflict;
+  }
+  if (stored?.snapshot?.reservationSetId) {
+    stock.conflict('این رزرو عضو یک خرید چندمبدأیی است و فقط از مسیر مجموعه مدیریت می‌شود.');
+  }
+  // استعلام پستکس و اعتبارسنجی بای‌مانی بیرون از قفل است.
+  const gate = await pricing.shippingGate(strapi, input, items);
   if (stored) {
-    if (stored.snapshot?.reservationSetId) {
-      stock.conflict('این رزرو عضو یک خرید چندمبدأیی است و فقط از مسیر مجموعه مدیریت می‌شود.');
-    }
     if (gate.fingerprint && stored.fingerprint === gate.fingerprint && stored.state !== 'released') {
       return stored.snapshot;
     }
@@ -135,6 +142,13 @@ function prepareInTransaction(strapi, input, items, gate, verifiedOriginIds) {
     if (existing) {
       if (existing.snapshot?.reservationSetId) {
         stock.conflict('این رزرو عضو یک خرید چندمبدأیی است و فقط از مسیر مجموعه مدیریت می‌شود.');
+      }
+      if (existing.snapshot?.contractVersion === 'facts-v1' || existing.snapshot?.contractVersion === 'batch-facts-v1') {
+        const conflict = new Error('شناسهٔ سبد متعلق به قرارداد facts است و با مسیر legacy سازگار نیست.');
+        conflict.status = 409;
+        conflict.code = 'CART_CONFLICT';
+        conflict.reason = 'LEGACY_FACTS_CONFLICT';
+        throw conflict;
       }
       if (existing.fingerprint !== fingerprint || existing.state === 'released') {
         stock.conflict('شناسهٔ سبد با درخواست قبلی سازگار نیست.');

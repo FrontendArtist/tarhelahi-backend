@@ -590,13 +590,19 @@ async function prepare(strapi, rawInput) {
     if (preExisting.buyer_external_user_id !== buyerExternalUserId) {
       throw createBatchError(404, 'BATCH_NOT_FOUND', 'مجموعه رزرو یافت نشد.', { batchId: reservationSetId });
     }
+    const preSnapshot = parseJson(preExisting.snapshot);
+    if (preSnapshot?.contractVersion === 'batch-facts-v1') {
+      throw createBatchError(409, 'BATCH_CONFLICT', 'شناسهٔ مجموعه رزرو متعلق به قرارداد facts است و با مسیر legacy سازگار نیست.', {
+        batchId: reservationSetId,
+      });
+    }
     if (preExisting.state === 'released') {
       throw createBatchError(409, 'BATCH_CONFLICT', 'این مجموعه رزرو قبلاً آزاد شده است.', { batchId: reservationSetId });
     }
     if (preExisting.fingerprint !== selectionFingerprint) {
       throw createBatchError(409, 'BATCH_CONFLICT', 'شناسهٔ رزرو با درخواست قبلی سازگار نیست.', { batchId: reservationSetId });
     }
-    return parseJson(preExisting.snapshot);
+    return preSnapshot;
   }
 
   let gate;
@@ -656,13 +662,19 @@ async function prepare(strapi, rawInput) {
       if (existing.buyer_external_user_id !== buyerExternalUserId) {
         throw createBatchError(404, 'BATCH_NOT_FOUND', 'مجموعه رزرو یافت نشد.', { batchId: reservationSetId });
       }
+      const existingSnapshot = parseJson(existing.snapshot);
+      if (existingSnapshot?.contractVersion === 'batch-facts-v1') {
+        throw createBatchError(409, 'BATCH_CONFLICT', 'شناسهٔ مجموعه رزرو متعلق به قرارداد facts است و با مسیر legacy سازگار نیست.', {
+          batchId: reservationSetId,
+        });
+      }
       if (existing.state === 'released') {
         throw createBatchError(409, 'BATCH_CONFLICT', 'این مجموعه رزرو قبلاً آزاد شده است.', { batchId: reservationSetId });
       }
       if (existing.fingerprint !== selectionFingerprint) {
         throw createBatchError(409, 'BATCH_CONFLICT', 'شناسهٔ رزرو با درخواست قبلی سازگار نیست.', { batchId: reservationSetId });
       }
-      return parseJson(existing.snapshot);
+      return existingSnapshot;
     }
 
     const now = new Date();
@@ -851,6 +863,24 @@ async function prepare(strapi, rawInput) {
   });
 }
 
+function extractBatchGroups(snapshot) {
+  if (snapshot?.contractVersion === 'batch-facts-v1') {
+    return (Array.isArray(snapshot.groups) ? snapshot.groups : []).map((group) => ({
+      groupKey: group.groupKey,
+      reservationId: group.reservationId ?? null,
+      shippingOriginId: group.shippingOriginId ?? null,
+      items: Array.isArray(group.items) ? group.items : [],
+    }));
+  }
+  const detailsByKey = new Map((snapshot?.details || []).map((d) => [d.groupKey, d]));
+  return (Array.isArray(snapshot?.quote?.groups) ? snapshot.quote.groups : []).map((group) => ({
+    groupKey: group.groupKey,
+    reservationId: detailsByKey.get(group.groupKey)?.reservationId ?? null,
+    shippingOriginId: group.shippingOriginId ?? null,
+    items: Array.isArray(group.items) ? group.items : [],
+  }));
+}
+
 async function check(strapi, rawInput) {
   assertAllowedKeys(rawInput, 'check');
   const reservationSetId = normalizeUuid(rawInput.reservationSetId, 'شناسهٔ مجموعه رزرو');
@@ -871,6 +901,14 @@ async function check(strapi, rawInput) {
     }
 
     const snapshot = parseJson(setRow.snapshot);
+    const isBatchFacts = snapshot?.contractVersion === 'batch-facts-v1';
+    if (isBatchFacts && snapshot.expiresAtUtc) {
+      const expiresAtMs = new Date(snapshot.expiresAtUtc).getTime();
+      if (Number.isFinite(expiresAtMs) && expiresAtMs <= Date.now()) {
+        throw createBatchError(409, 'RESERVATION_EXPIRED', 'مهلت رزرو مجموعه به پایان رسیده است.', { batchId: reservationSetId });
+      }
+    }
+
     let buyer;
     try {
       buyer = await pricing.buyerProfile(strapi, buyerExternalUserId);
@@ -878,12 +916,18 @@ async function check(strapi, rawInput) {
       throw mapPricingError(error, reservationSetId);
     }
 
+    const normalizeOrigin = isBatchFacts
+      ? require('./checkoutFactsService').normalizeFactsOrigin
+      : shippingOrigins.normalizeOrigin;
+
     // Re-check deliverability, origin, parcel validity, ownership, and reservation state
     // WITHOUT re-evaluating coupon or decrementing stock again.
-    const detailsByKey = new Map((snapshot.details || []).map((d) => [d.groupKey, d]));
-    for (const group of snapshot.quote?.groups || []) {
-      const detail = detailsByKey.get(group.groupKey);
-      if (!detail?.reservationId) {
+    const groups = extractBatchGroups(snapshot);
+    if (groups.length === 0) {
+      throw createBatchError(409, 'BATCH_CONFLICT', 'اطلاعات گروه‌های رزرو ناقص است.', { batchId: reservationSetId });
+    }
+    for (const group of groups) {
+      if (!group?.reservationId) {
         throw createBatchError(409, 'BATCH_CONFLICT', 'اطلاعات رزرو گروه ناقص است.', { batchId: reservationSetId });
       }
       const isDigital = group.groupKey === DIGITAL_GROUP_KEY;
@@ -896,7 +940,7 @@ async function check(strapi, rawInput) {
           } catch (error) {
             throw mapPricingError(error, reservationSetId, group.groupKey);
           }
-          const origin = shippingOrigins.normalizeOrigin(record.shippingOrigin);
+          const origin = normalizeOrigin(record.shippingOrigin);
           if (!origin || origin.originId !== group.shippingOriginId) {
             throw createBatchError(409, 'ORIGIN_INVALID', 'مبدأ ارسال کالا تغییر کرده یا نامعتبر است.', {
               batchId: reservationSetId,
@@ -929,7 +973,7 @@ async function check(strapi, rawInput) {
 
       if (!isDigital) {
         try {
-          await stock.transition(strapi, trx, detail.reservationId, 'check');
+          await stock.transition(strapi, trx, group.reservationId, 'check');
         } catch (error) {
           throw mapPricingError(error, reservationSetId, group.groupKey);
         }
@@ -949,19 +993,19 @@ function validateCommitGroups(snapshot, rawGroups, batchId) {
   if (!Array.isArray(rawGroups) || rawGroups.length === 0) {
     throw createBatchError(400, 'BATCH_INVALID', 'فهرست گروه‌های تثبیت الزامی است.', { batchId });
   }
-  const expectedDetails = snapshot?.details || [];
-  const expectedQuoteGroups = snapshot?.quote?.groups || [];
-  if (rawGroups.length !== expectedDetails.length) {
+  const snapshotGroups = extractBatchGroups(snapshot);
+  if (snapshotGroups.length === 0 || rawGroups.length !== snapshotGroups.length) {
     throw createBatchError(409, 'BATCH_CONFLICT', 'تعداد گروه‌ها با رزرو مطابقت ندارد.', { batchId });
   }
 
   const expectedByKey = new Map();
-  for (let i = 0; i < expectedDetails.length; i += 1) {
-    const detail = expectedDetails[i];
-    const qGroup = expectedQuoteGroups.find((g) => g.groupKey === detail.groupKey);
-    expectedByKey.set(detail.groupKey, {
-      reservationId: detail.reservationId,
-      items: qGroup?.items || [],
+  for (const group of snapshotGroups) {
+    if (!group.reservationId) {
+      throw createBatchError(409, 'BATCH_CONFLICT', 'اطلاعات رزرو گروه ناقص است.', { batchId });
+    }
+    expectedByKey.set(group.groupKey, {
+      reservationId: group.reservationId,
+      items: group.items || [],
     });
   }
 
@@ -1240,4 +1284,9 @@ module.exports = {
   commit,
   release,
   createBatchError,
+  lockSet,
+  parseJson,
+  lockCoupon,
+  consumeCouponInTrx,
+  releaseCouponInTrx,
 };
