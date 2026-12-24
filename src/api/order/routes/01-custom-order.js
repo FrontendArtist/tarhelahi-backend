@@ -26,6 +26,16 @@ module.exports = {
     },
     {
       method: 'POST',
+      path: '/orders/:id/recover-delivery',
+      handler: 'order.recoverDelivery',
+      config: {
+        auth: { scope: ['api::order.order.update'] },
+        policies: ['global::is-admin-or-api-token'],
+        middlewares: [],
+      },
+    },
+    {
+      method: 'POST',
       path: '/orders/bulk-settle',
       handler: 'order.bulkSettle',
       config: {

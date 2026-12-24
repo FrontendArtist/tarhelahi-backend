@@ -8,14 +8,31 @@ const { createCoreController } = require('@strapi/strapi').factories;
 const revenueStatsService = require('../services/revenue-stats');
 const { cancelAfterCartRemoval } = require('../services/abandoned-order');
 const { toCode } = require('../../../services/financialEnums');
+const { syncUserPurchases } = require('../services/order-delivery');
 
 const canManageOrders = ctx => ctx.state?.auth?.strategy?.name === 'api-token' ||
   ctx.state?.user?.role?.type === 'administrator';
+
+const KNOWN_DELIVERY_ERROR_CODES = new Set([
+  'COURSE_NOT_FOUND',
+  'INVALID_COURSE_ITEM',
+  'ORDER_USER_NOT_FOUND',
+]);
 
 async function stockResponse(ctx, action) {
   try {
     return await action();
   } catch (error) {
+    if (error?.isCourseAccessDeliveryError || error?.deliveryCode) {
+      const hasKnownCode = KNOWN_DELIVERY_ERROR_CODES.has(error?.deliveryCode);
+      ctx.status = error.status || 500;
+      return {
+        code: hasKnownCode ? error.deliveryCode : 'COURSE_ACCESS_DELIVERY_FAILED',
+        error: hasKnownCode
+          ? error.message
+          : 'ثبت دسترسی دوره با خطا مواجه شد و تغییر سفارش بازگردانده شد.',
+      };
+    }
     if (!error.status || !error.code?.startsWith('CART_')) {
       throw error;
     }
@@ -65,6 +82,67 @@ module.exports = createCoreController('api::order.order', ({ strapi }) => ({
   async update(ctx) {
     if (!canManageOrders(ctx)) return ctx.forbidden('تغییر مستقیم سفارش برای کاربر مجاز نیست.');
     return stockResponse(ctx, () => super.update(ctx));
+  },
+
+  /**
+   * Safely re-run course/chapter delivery for an already-paid legacy order
+   * without touching payment status, coupons, inventory reservations, or financial records.
+   * POST /api/orders/:id/recover-delivery
+   */
+  async recoverDelivery(ctx) {
+    if (!canManageOrders(ctx)) {
+      return ctx.forbidden('بازیابی تحویل سفارش فقط برای ادمین یا سرویس سایت مجاز است.');
+    }
+
+    const orderIdentifier = ctx.params?.id;
+    if (!orderIdentifier) {
+      ctx.status = 400;
+      return {
+        success: false,
+        code: 'INVALID_ORDER_ID',
+        error: 'شناسهٔ سفارش الزامی است.',
+      };
+    }
+
+    try {
+      const outcome = await syncUserPurchases(orderIdentifier);
+      if (!outcome?.found) {
+        ctx.status = 404;
+        return {
+          success: false,
+          code: 'ORDER_NOT_FOUND',
+          error: 'سفارش مورد نظر یافت نشد.',
+        };
+      }
+      if (!outcome.isPaid) {
+        ctx.status = 409;
+        return {
+          success: false,
+          code: 'ORDER_NOT_PAID',
+          error: 'بازیابی تحویل فقط برای سفارش‌های پرداخت‌شده مجاز است.',
+        };
+      }
+
+      return ctx.send({
+        success: true,
+        orderId: outcome.orderId,
+        documentId: outcome.documentId,
+        deliveryStatus: 'delivered',
+        coursesConnected: outcome.coursesConnected,
+        chaptersMerged: outcome.chaptersMerged,
+      });
+    } catch (error) {
+      strapi.log.error('[recoverDelivery] Error:', error);
+      const hasKnownCode = KNOWN_DELIVERY_ERROR_CODES.has(error?.deliveryCode);
+      ctx.status = error?.status || 500;
+      return {
+        success: false,
+        code: hasKnownCode ? error.deliveryCode : 'COURSE_ACCESS_DELIVERY_FAILED',
+        error: hasKnownCode
+          ? error.message
+          : 'بازیابی دسترسی دوره با خطا مواجه شد.',
+      };
+    }
   },
   /**
    * Create an order with validation:
