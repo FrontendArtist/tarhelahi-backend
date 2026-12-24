@@ -22,9 +22,10 @@ function isBlank(value) {
   return value == null || (typeof value === 'string' && value.trim() === '');
 }
 
+const { parseStrictNonNegativeInt } = require('../../../../services/cartShipping');
+
 function isValidPackagingAmount(value) {
-  const number = toFiniteNumber(value);
-  return number !== null && Number.isSafeInteger(number) && number >= 0;
+  return parseStrictNonNegativeInt(value) !== null;
 }
 
 function isPostexPackagingMode(value) {
@@ -58,28 +59,17 @@ function assertKnownPackagingMode(data) {
 }
 
 /**
- * Postex packaging ignores the manual fee at quote time, but the stored fee must
- * survive a mode switch. Blank or invalid incoming fees are replaced with the
- * stored value so saving is not blocked and switching back restores it.
+ * Packaging amount is editable and validated in both manual and Postex modes,
+ * because Postex fallback also reads it alongside the fixed fallback shipping rate.
+ * Omitting the field on partial updates or switching packagingMode preserves the stored value.
+ * Explicitly submitting an invalid value is always rejected with a ValidationError.
  */
-function applyPackagingFeeRules(data, existing) {
+function applyPackagingFeeRules(data) {
   if (!data || !Object.prototype.hasOwnProperty.call(data, 'packagingAmountInNoor')) {
     return;
   }
-  const mode = Object.prototype.hasOwnProperty.call(data, 'packagingMode')
-    ? data.packagingMode
-    : existing?.packagingMode;
-
-  if (isPostexPackagingMode(mode)) {
-    if (!isValidPackagingAmount(data.packagingAmountInNoor)) {
-      const stored = existing?.packagingAmountInNoor;
-      data.packagingAmountInNoor = isValidPackagingAmount(stored) ? stored : '0';
-    }
-    return;
-  }
-
-  if (!isBlank(data.packagingAmountInNoor) && !isValidPackagingAmount(data.packagingAmountInNoor)) {
-    throw new errors.ValidationError('هزینه بسته‌بندی (نور) باید عددی غیرمنفی باشد.');
+  if (!isValidPackagingAmount(data.packagingAmountInNoor)) {
+    throw new errors.ValidationError('هزینه بسته‌بندی (نور) باید عددی صحیح و غیرمنفی باشد.');
   }
 }
 
@@ -112,7 +102,7 @@ module.exports = {
       throw new errors.ValidationError('اطلاعات تنظیمات ارسال نامعتبر است.');
     }
     assertKnownPackagingMode(data);
-    applyPackagingFeeRules(data, null);
+    applyPackagingFeeRules(data);
     validateShippingSetting(data);
   },
 
@@ -127,7 +117,7 @@ module.exports = {
       ? await strapi.db.query(SHIPPING_SETTING_UID).findOne({ where })
       : await strapi.db.query(SHIPPING_SETTING_UID).findOne({});
 
-    applyPackagingFeeRules(data, existing);
+    applyPackagingFeeRules(data);
     const merged = { ...(existing || {}), ...data };
     validateShippingSetting(merged);
   },

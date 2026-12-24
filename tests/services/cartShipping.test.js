@@ -895,11 +895,381 @@ describe('cartShipping (SHIP-BOX-TYPE)', () => {
       expect(manualStamp.packagingAmount).toBe(12);
       expect(manualStamp.requestPostexPackaging).toBeUndefined();
       expect(postexStamp).not.toEqual(manualStamp);
-      expect(postexStamp).toMatchObject({ requestPostexPackaging: true });
+      expect(postexStamp).toMatchObject({ requestPostexPackaging: true, fallbackPackaging: 12 });
       expect(postexStamp.packagingAmount).toBeUndefined();
       expect(fixedPostexStamp).toEqual(fixedManualStamp);
       expect(fixedPostexStamp.requestPostexPackaging).toBeUndefined();
       expect(fixedPostexStamp.packagingAmount).toBe(12);
+    });
+
+    it('tracks fallbackPackaging changes in postex packaging mode without blocking healthy quotes on blank/invalid values', () => {
+      const base = {
+        costMode: 'postex',
+        packagingMode: 'postex',
+        rialPerNoorForShipping: 10000,
+      };
+      const with12 = cartShipping.shippingStamp({ ...base, packagingAmountInNoor: '12' });
+      const with20 = cartShipping.shippingStamp({ ...base, packagingAmountInNoor: '20' });
+      const withZero = cartShipping.shippingStamp({ ...base, packagingAmountInNoor: '0' });
+      const withNull = cartShipping.shippingStamp({ ...base, packagingAmountInNoor: null });
+      const withInvalid = cartShipping.shippingStamp({ ...base, packagingAmountInNoor: '-5' });
+
+      expect(with12).not.toEqual(with20);
+      expect(with12).not.toEqual(withZero);
+      expect(withZero).not.toEqual(withNull);
+      expect(withNull).not.toEqual(withInvalid);
+      expect(withInvalid).not.toEqual(with12);
+      expect(withInvalid.fallbackPackagingInvalid).toBe(true);
+    });
+  });
+
+  describe('postex fallback (HOTFIX-POSTEX-FALLBACK)', () => {
+    const address = { city: 'مشهد', province: 'خراسان رضوی', cityDocumentId: 'city-mashhad' };
+    const cities = [{ documentId: 'city-mashhad', externalId: 200 }];
+
+    function parseFallbackLog(strapi) {
+      expect(strapi.log.warn).toHaveBeenCalledTimes(1);
+      const line = strapi.log.warn.mock.calls[0][0];
+      expect(typeof line).toBe('string');
+      expect(line.startsWith('[SHIPPING_FALLBACK] ')).toBe(true);
+      return JSON.parse(line.slice('[SHIPPING_FALLBACK] '.length));
+    }
+
+    it('applies fallback with manual packaging: 170000 + 20000 = 190000, requestPostexPackaging=false, no fake carrier cost', async () => {
+      process.env.POSTEX_API_KEY = 'super-secret-api-key';
+      const fetchImpl = jest.fn(async () => ({
+        ok: false,
+        status: 503,
+        text: async () => '<html>RAW_BODY_SECRET buyer phone 09123456789</html>',
+      }));
+      const strapi = settingsQuery({
+        costMode: 'postex',
+        packagingMode: 'دستی',
+        fixedAmountInNoor: '170000',
+        packagingAmountInNoor: '20000',
+        rialPerNoorForShipping: 10000,
+      }, cities);
+
+      const result = await cartShipping.calculate(
+        strapi,
+        [product(30)],
+        address,
+        { fetchImpl, fromCityId: 573, originId: 'ramsar', userId: 'pii-user-1' },
+      );
+
+      expect(result).toMatchObject({
+        shippingAmountInNoor: 190000,
+        packagingAmountInNoor: 20000,
+        estimatedCarrierCostIrr: null,
+        shippingRuleLabel: 'نرخ ثابت جایگزین',
+        requestPostexPackaging: false,
+      });
+      expect(result.parcelQuotes[0].declaredValueIrr).toBe(300000);
+      expect(fetchImpl).toHaveBeenCalledTimes(1);
+
+      const logged = parseFallbackLog(strapi);
+      expect(logged).toMatchObject({
+        reason: 'POSTEX_HTTP_5XX',
+        httpStatus: 503,
+        networkCode: null,
+        originId: 'ramsar',
+        productIds: ['p-30-1'],
+        fallbackAmountInNoor: 170000,
+        packagingAmountInNoor: 20000,
+        requestPostexPackaging: false,
+      });
+      expect(typeof logged.durationMs).toBe('number');
+      const rawLogText = JSON.stringify(strapi.log.warn.mock.calls);
+      expect(rawLogText).not.toContain('super-secret-api-key');
+      expect(rawLogText).not.toContain('RAW_BODY_SECRET');
+      expect(rawLogText).not.toContain('09123456789');
+      expect(rawLogText).not.toContain('pii-user-1');
+      expect(rawLogText).not.toContain('مشهد');
+      expect(rawLogText).not.toContain('x-api-key');
+    });
+
+    it('applies fallback with postex packaging: 170000 + 20000 = 190000 AND requestPostexPackaging=true', async () => {
+      process.env.POSTEX_API_KEY = 'test-key';
+      const fetchImpl = jest.fn(async () => ({
+        ok: false,
+        status: 401,
+        text: async () => JSON.stringify({ message: 'Unauthorized' }),
+      }));
+      const strapi = settingsQuery({
+        costMode: 'postex',
+        packagingMode: 'پستکس',
+        fixedAmountInNoor: 170000,
+        packagingAmountInNoor: 20000,
+        rialPerNoorForShipping: 10000,
+      }, cities);
+
+      const result = await cartShipping.calculate(
+        strapi,
+        [product(30)],
+        address,
+        { fetchImpl, fromCityId: 573, originId: 'ramsar' },
+      );
+
+      expect(result).toMatchObject({
+        shippingAmountInNoor: 190000,
+        packagingAmountInNoor: 20000,
+        estimatedCarrierCostIrr: null,
+        shippingRuleLabel: 'نرخ ثابت جایگزین',
+        requestPostexPackaging: true,
+      });
+      const logged = parseFallbackLog(strapi);
+      expect(logged).toMatchObject({
+        reason: 'POSTEX_AUTH_ERROR',
+        httpStatus: 401,
+        fallbackAmountInNoor: 170000,
+        packagingAmountInNoor: 20000,
+        requestPostexPackaging: true,
+      });
+    });
+
+    it('allows explicit zero packagingAmountInNoor in fallback', async () => {
+      process.env.POSTEX_API_KEY = 'test-key';
+      const fetchImpl = jest.fn(async () => ({
+        ok: false,
+        status: 429,
+        text: async () => '',
+      }));
+      const strapi = settingsQuery({
+        costMode: 'postex',
+        packagingMode: 'پستکس',
+        fixedAmountInNoor: '170000',
+        packagingAmountInNoor: '0',
+        rialPerNoorForShipping: 10000,
+      }, cities);
+
+      const result = await cartShipping.calculate(
+        strapi,
+        [product(30)],
+        address,
+        { fetchImpl, fromCityId: 573 },
+      );
+      expect(result).toMatchObject({
+        shippingAmountInNoor: 170000,
+        packagingAmountInNoor: 0,
+        estimatedCarrierCostIrr: null,
+        shippingRuleLabel: 'نرخ ثابت جایگزین',
+        requestPostexPackaging: true,
+      });
+    });
+
+    it.each([
+      ['zero', 0],
+      ['string zero', '0'],
+      ['null', null],
+      ['undefined', undefined],
+      ['empty', ''],
+      ['whitespace', '   '],
+      ['negative', -100],
+      ['decimal', 10.5],
+      ['boolean', true],
+      ['non-numeric', 'abc'],
+      ['infinity', Infinity],
+    ])('rejects fallback when fixedAmountInNoor is %s (no accidental free shipping)', async (_label, fixedAmountInNoor) => {
+      process.env.POSTEX_API_KEY = 'test-key';
+      const fetchImpl = jest.fn(async () => ({
+        ok: false,
+        status: 503,
+        text: async () => '',
+      }));
+      const strapi = settingsQuery({
+        costMode: 'postex',
+        packagingMode: 'دستی',
+        fixedAmountInNoor,
+        packagingAmountInNoor: '0',
+        rialPerNoorForShipping: 10000,
+      }, cities);
+
+      await expect(
+        cartShipping.calculate(strapi, [product(30)], address, { fetchImpl, fromCityId: 573 }),
+      ).rejects.toMatchObject({
+        code: 'CART_CONFLICT',
+        status: 409,
+        reason: 'CARRIER_UNAVAILABLE',
+      });
+      expect(strapi.log.warn).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      ['null', null],
+      ['undefined', undefined],
+      ['empty', ''],
+      ['whitespace', '   '],
+      ['negative', -1],
+      ['decimal', 5.5],
+      ['boolean', false],
+      ['non-numeric', 'oops'],
+    ])('rejects fallback when packagingAmountInNoor is %s instead of defaulting to zero', async (_label, packagingAmountInNoor) => {
+      process.env.POSTEX_API_KEY = 'test-key';
+      const fetchImpl = jest.fn(async () => ({
+        ok: false,
+        status: 502,
+        text: async () => '',
+      }));
+      const strapi = settingsQuery({
+        costMode: 'postex',
+        packagingMode: 'پستکس',
+        fixedAmountInNoor: '170000',
+        packagingAmountInNoor,
+        rialPerNoorForShipping: 10000,
+      }, cities);
+
+      await expect(
+        cartShipping.calculate(strapi, [product(30)], address, { fetchImpl, fromCityId: 573 }),
+      ).rejects.toMatchObject({
+        code: 'CART_CONFLICT',
+        status: 409,
+        reason: 'SHIPPING_CONFIG_ERROR',
+      });
+      expect(strapi.log.warn).not.toHaveBeenCalled();
+    });
+
+    it('rejects overflow when fixedAmountInNoor + packagingAmountInNoor exceeds MAX_SAFE_INTEGER', async () => {
+      process.env.POSTEX_API_KEY = 'test-key';
+      const fetchImpl = jest.fn(async () => ({
+        ok: false,
+        status: 503,
+        text: async () => '',
+      }));
+      const strapi = settingsQuery({
+        costMode: 'postex',
+        packagingMode: 'دستی',
+        fixedAmountInNoor: Number.MAX_SAFE_INTEGER,
+        packagingAmountInNoor: 1,
+        rialPerNoorForShipping: 10000,
+      }, cities);
+
+      await expect(
+        cartShipping.calculate(strapi, [product(30)], address, { fetchImpl, fromCityId: 573 }),
+      ).rejects.toMatchObject({
+        code: 'CART_CONFLICT',
+        status: 409,
+        reason: 'SHIPPING_CONFIG_ERROR',
+      });
+      expect(strapi.log.warn).not.toHaveBeenCalled();
+    });
+
+    it('keeps fixed mode allowing zero fixedAmountInNoor', async () => {
+      const strapi = settingsQuery({
+        costMode: 'fixed',
+        fixedAmountInNoor: 0,
+        packagingAmountInNoor: 0,
+        rialPerNoorForShipping: 10000,
+      });
+
+      const result = await cartShipping.calculate(strapi, [product(30)], address);
+      expect(result).toMatchObject({
+        shippingAmountInNoor: 0,
+        packagingAmountInNoor: 0,
+        shippingRuleLabel: 'ارسال ثابت داخلی',
+        requestPostexPackaging: false,
+      });
+    });
+
+    it('recovers automatically to online Postex quote once service returns', async () => {
+      process.env.POSTEX_API_KEY = 'test-key';
+      const settings = {
+        costMode: 'postex',
+        packagingMode: 'پستکس',
+        fixedAmountInNoor: 170000,
+        packagingAmountInNoor: 20000,
+        rialPerNoorForShipping: 10000,
+      };
+      const strapi = settingsQuery(settings, cities);
+      const failingFetch = jest.fn(async () => ({ ok: false, status: 500, text: async () => '' }));
+      const healthyFetch = jest.fn(async () => ({
+        ok: true,
+        status: 200,
+        text: async () => JSON.stringify({ total_cost: 300_000 }),
+      }));
+
+      const fallback = await cartShipping.calculate(strapi, [product(30)], address, { fetchImpl: failingFetch, fromCityId: 573 });
+      expect(fallback).toMatchObject({
+        shippingAmountInNoor: 190000,
+        packagingAmountInNoor: 20000,
+        estimatedCarrierCostIrr: null,
+        shippingRuleLabel: 'نرخ ثابت جایگزین',
+        requestPostexPackaging: true,
+      });
+      expect(settings.costMode).toBe('postex');
+
+      const recovered = await cartShipping.calculate(strapi, [product(30)], address, { fetchImpl: healthyFetch, fromCityId: 573 });
+      expect(recovered).toMatchObject({
+        shippingAmountInNoor: 30,
+        packagingAmountInNoor: 0,
+        estimatedCarrierCostIrr: 300_000,
+        shippingRuleLabel: 'برآورد پستکس',
+        requestPostexPackaging: true,
+      });
+    });
+
+    it('refuses network call inside transaction when requirePreparedOutcome is true', async () => {
+      process.env.POSTEX_API_KEY = 'test-key';
+      const fetchImpl = jest.fn(async () => ({
+        ok: true,
+        status: 200,
+        text: async () => JSON.stringify({ total_cost: 250_000 }),
+      }));
+      const strapi = settingsQuery({
+        costMode: 'postex',
+        fixedAmountInNoor: 170000,
+        packagingAmountInNoor: 20000,
+        rialPerNoorForShipping: 10000,
+      }, cities);
+
+      await expect(
+        cartShipping.calculate(
+          strapi,
+          [product(30)],
+          address,
+          { fetchImpl, fromCityId: 573, requirePreparedOutcome: true },
+        ),
+      ).rejects.toMatchObject({
+        code: 'CART_CONFLICT',
+        status: 409,
+        reason: 'CARRIER_UNAVAILABLE',
+      });
+      expect(fetchImpl).not.toHaveBeenCalled();
+    });
+
+    it('does not fall back on value exceeding Iran Post cap even when Postex is down', async () => {
+      process.env.POSTEX_API_KEY = 'test-key';
+      const fetchImpl = jest.fn();
+      const strapi = settingsQuery({
+        costMode: 'postex',
+        fixedAmountInNoor: 170000,
+        packagingAmountInNoor: 20000,
+        rialPerNoorForShipping: 10000,
+      }, cities);
+
+      await expect(
+        cartShipping.calculate(strapi, [product(700000)], address, { fetchImpl, fromCityId: 573 }),
+      ).rejects.toMatchObject({
+        reason: 'VALUE_EXCEEDS_CARRIER_CAP',
+      });
+      expect(fetchImpl).not.toHaveBeenCalled();
+    });
+
+    it('does not fall back on unexpected programming errors', async () => {
+      process.env.POSTEX_API_KEY = 'test-key';
+      const fetchImpl = jest.fn(async () => {
+        throw new ReferenceError('bug inside caller');
+      });
+      const strapi = settingsQuery({
+        costMode: 'postex',
+        fixedAmountInNoor: 170000,
+        packagingAmountInNoor: 20000,
+        rialPerNoorForShipping: 10000,
+      }, cities);
+
+      await expect(
+        cartShipping.calculate(strapi, [product(30)], address, { fetchImpl, fromCityId: 573 }),
+      ).rejects.toBeInstanceOf(ReferenceError);
+      expect(strapi.log.warn).not.toHaveBeenCalled();
     });
   });
 });

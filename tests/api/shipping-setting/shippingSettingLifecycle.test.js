@@ -59,16 +59,24 @@ describe('shipping-setting packagingMode lifecycle', () => {
     await expect(lifecycles.beforeCreate({ params: { data } })).rejects.toThrow(/بسته‌بندی/);
   });
 
-  it('does not block a postex save when the incoming manual fee is empty or invalid', async () => {
+  it('allows saving valid packagingAmountInNoor in postex mode and rejects explicit blank or invalid values', async () => {
     process.env.POSTEX_API_KEY = 'test-key';
-    const created = {
+    const createdValid = {
+      costMode: 'postex',
+      packagingMode: 'postex',
+      packagingAmountInNoor: '20000',
+      rialPerNoorForShipping: 10,
+    };
+    await lifecycles.beforeCreate({ params: { data: createdValid } });
+    expect(createdValid.packagingAmountInNoor).toBe('20000');
+
+    const createdNull = {
       costMode: 'postex',
       packagingMode: 'postex',
       packagingAmountInNoor: null,
       rialPerNoorForShipping: 10,
     };
-    await lifecycles.beforeCreate({ params: { data: created } });
-    expect(created.packagingAmountInNoor).toBe('0');
+    await expect(lifecycles.beforeCreate({ params: { data: createdNull } })).rejects.toThrow(/بسته‌بندی/);
 
     strapiWith({
       id: 1,
@@ -78,13 +86,22 @@ describe('shipping-setting packagingMode lifecycle', () => {
       rialPerNoorForShipping: '10',
     });
     const cleared = { packagingMode: 'postex', packagingAmountInNoor: null };
-    await lifecycles.beforeUpdate({ params: { data: cleared, where: { id: 1 } } });
-    expect(cleared.packagingMode).toBe('پستکس');
-    expect(cleared.packagingAmountInNoor).toBe('18');
+    await expect(lifecycles.beforeUpdate({ params: { data: cleared, where: { id: 1 } } })).rejects.toThrow(/بسته‌بندی/);
+
+    const empty = { packagingMode: 'postex', packagingAmountInNoor: '' };
+    await expect(lifecycles.beforeUpdate({ params: { data: empty, where: { id: 1 } } })).rejects.toThrow(/بسته‌بندی/);
 
     const invalid = { packagingMode: 'postex', packagingAmountInNoor: -5 };
-    await lifecycles.beforeUpdate({ params: { data: invalid, where: { id: 1 } } });
-    expect(invalid.packagingAmountInNoor).toBe('18');
+    await expect(lifecycles.beforeUpdate({ params: { data: invalid, where: { id: 1 } } })).rejects.toThrow(/بسته‌بندی/);
+
+    const decimal = { packagingMode: 'postex', packagingAmountInNoor: 12.5 };
+    await expect(lifecycles.beforeUpdate({ params: { data: decimal, where: { id: 1 } } })).rejects.toThrow(/بسته‌بندی/);
+
+    // Partial update omitting packagingAmountInNoor preserves stored value and succeeds.
+    const partial = { packagingMode: 'postex' };
+    await lifecycles.beforeUpdate({ params: { data: partial, where: { id: 1 } } });
+    expect(partial.packagingMode).toBe('پستکس');
+    expect(Object.prototype.hasOwnProperty.call(partial, 'packagingAmountInNoor')).toBe(false);
   });
 
   it('keeps an explicitly submitted manual fee while packagingMode is postex', async () => {
@@ -100,5 +117,11 @@ describe('shipping-setting packagingMode lifecycle', () => {
     await lifecycles.beforeUpdate({ params: { data, where: { id: 1 } } });
     expect(data.packagingMode).toBe('پستکس');
     expect(data.packagingAmountInNoor).toBe('20');
+  });
+
+  it('schema does not hide packagingAmountInNoor behind packagingMode condition', () => {
+    const schema = require('../../../src/api/shipping-setting/content-types/shipping-setting/schema.json');
+    expect(schema.attributes.packagingAmountInNoor.conditions).toBeUndefined();
+    expect(schema.attributes.packagingAmountInNoor.type).toBe('biginteger');
   });
 });

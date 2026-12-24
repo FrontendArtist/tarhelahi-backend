@@ -259,6 +259,17 @@ async function shippingGateInContext(strapi, input, items) {
   };
 }
 
+function quoteShippingOutcome(strapi, gate) {
+  return withShippingContext(strapi, gate?.userId, gate?.rows, () => {
+    shipping.setContext({ originId: gate?.originId ?? null });
+    return shipping.quotePostexOutcome(strapi, gate.rows, gate.addressSnapshot, {
+      fromCityId: gate.fromCityId,
+      originId: gate.originId,
+      userId: gate.userId,
+    });
+  });
+}
+
 function quoteShippingIrr(strapi, gate) {
   return withShippingContext(strapi, gate?.userId, gate?.rows, () => {
     shipping.setContext({ originId: gate?.originId ?? null });
@@ -468,7 +479,9 @@ async function buildGroupDelivery(strapi, group, addressSnapshot, userId, option
         fromCityId: group.originCityId,
         originId: group.originId,
         userId,
+        ...(options.postexOutcome !== undefined ? { postexOutcome: options.postexOutcome } : {}),
         ...(options.quotedTotalIrr != null ? { quotedTotalIrr: options.quotedTotalIrr } : {}),
+        ...(options.requirePreparedOutcome === true ? { requirePreparedOutcome: true } : {}),
       },
     );
   });
@@ -634,7 +647,9 @@ async function quoteInContext(strapi, input, items, buyer, address, options = {}
     {
       ...(origin ? { fromCityId: origin.cityId, originId: origin.originId } : {}),
       userId: buyer?.documentId || input?.buyerExternalUserId,
+      ...(options.postexOutcome !== undefined ? { postexOutcome: options.postexOutcome } : {}),
       ...(options.quotedTotalIrr != null ? { quotedTotalIrr: options.quotedTotalIrr } : {}),
+      ...(options.requirePreparedOutcome === true ? { requirePreparedOutcome: true } : {}),
     },
   );
   const parcelByExternalId = new Map(
@@ -744,7 +759,7 @@ async function assertAvailableInContext(strapi, snapshot) {
 
 module.exports = {
   selection, compareItems, buyerProfile, addressOf, quote, assertAvailable, invalid,
-  fingerprint, shippingGate, quoteShippingIrr, withShippingContext,
+  fingerprint, shippingGate, quoteShippingIrr, quoteShippingOutcome, withShippingContext,
   multiOriginShippingGate, multiOriginFingerprint,
   resolveCatalogLine, validateCouponOnce, buildGroupDelivery,
   money, readSupplyCostAmount, readSupplyCostCurrency,
