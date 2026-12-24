@@ -35,84 +35,68 @@ async function collectUserOwnedChapters(strapi, buyer, courseDocId) {
   const buyerDocId = buyer?.documentId;
   const buyerId = Number(buyer?.id);
   const userIds = [buyerDocId, buyerId ? String(buyerId) : null].filter(Boolean);
-  try {
-    const logRepo = strapi.db?.query?.(LOG_UID);
-    if (logRepo && typeof logRepo.findMany === 'function' && userIds.length > 0) {
-      const logs = (await logRepo.findMany({
-        where: {
-          strapiUserId: userIds.length === 1 ? userIds[0] : { $in: userIds },
-          status: 'processed',
-          itemType: CHAPTER_TYPE,
-        },
-      })) || [];
-      for (const log of logs) addUuid(uuids, log.chapterExternalId);
-    }
-  } catch {
-    // نبودن مخزن در آزمون یا قطع خواندن، منابع دیگر را حذف نمی‌کند.
+  const logRepo = strapi.db?.query?.(LOG_UID);
+  if (logRepo && typeof logRepo.findMany === 'function' && userIds.length > 0) {
+    const logs = (await logRepo.findMany({
+      where: {
+        strapiUserId: userIds.length === 1 ? userIds[0] : { $in: userIds },
+        status: 'processed',
+        itemType: CHAPTER_TYPE,
+      },
+    })) || [];
+    for (const log of logs) addUuid(uuids, log.chapterExternalId);
   }
 
   const confirmedStatuses = ['paid', 'confirmed', 'processing', 'shipped', 'delivered'];
-  try {
-    const orderRepo = strapi.db?.query?.(ORDER_UID);
-    if (orderRepo && typeof orderRepo.findMany === 'function' && (buyerId || buyerDocId)) {
-      const orders = (await orderRepo.findMany({
-        where: {
-          user: buyerId ? { id: buyerId } : { documentId: buyerDocId },
-          $or: [
-            { orderStatus: { $in: confirmedStatuses } },
-            { paymentStatus: 'paid' },
-          ],
-        },
-        populate: ['items'],
-      })) || [];
-      for (const order of orders) {
-        if (order.orderStatus === 'canceled' && order.paymentStatus !== 'paid') continue;
-        for (const item of order.items || []) {
-          if (item.__component !== 'order.course-order-item') continue;
-          addId(ids, item.chapterId);
-          addUuid(uuids, item.chapterIntegrationId);
-        }
+  const orderRepo = strapi.db?.query?.(ORDER_UID);
+  if (orderRepo && typeof orderRepo.findMany === 'function' && (buyerId || buyerDocId)) {
+    const orders = (await orderRepo.findMany({
+      where: {
+        user: buyerId ? { id: buyerId } : { documentId: buyerDocId },
+        $or: [
+          { orderStatus: { $in: confirmedStatuses } },
+          { paymentStatus: 'paid' },
+        ],
+      },
+      populate: ['items'],
+    })) || [];
+    for (const order of orders) {
+      if (order.orderStatus === 'canceled' && order.paymentStatus !== 'paid') continue;
+      for (const item of order.items || []) {
+        if (item.__component !== 'order.course-order-item') continue;
+        addId(ids, item.chapterId);
+        addUuid(uuids, item.chapterIntegrationId);
       }
     }
-  } catch {
-    // همانند لاگ.
   }
 
   // شناسهٔ عددی نسخهٔ پیش‌نویس همان فصل، با UUID نسخهٔ منتشرشده یکی می‌شود.
-  try {
-    const courseRepo = strapi.db?.query?.(COURSE_UID);
-    if (courseRepo && typeof courseRepo.findMany === 'function' && courseDocId) {
-      const versions = (await courseRepo.findMany({
-        where: { documentId: courseDocId },
-        populate: ['chapters'],
-      })) || [];
-      for (const version of versions) {
-        for (const chapter of version.chapters || []) {
-          if (ids.has(Number(chapter.id))) addUuid(uuids, chapter.integrationId);
-        }
+  const courseRepo = strapi.db?.query?.(COURSE_UID);
+  if (courseRepo && typeof courseRepo.findMany === 'function' && courseDocId) {
+    const versions = (await courseRepo.findMany({
+      where: { documentId: courseDocId },
+      populate: ['chapters'],
+    })) || [];
+    for (const version of versions) {
+      for (const chapter of version.chapters || []) {
+        if (ids.has(Number(chapter.id))) addUuid(uuids, chapter.integrationId);
       }
     }
-  } catch {
-    // نگاشت نسخه اختیاری است؛ UUIDهای ذخیره‌شده همچنان معتبرند.
   }
 
   return { enrolledChapterIds: [...ids], enrolledChapterUuids: [...uuids] };
 }
 
-async function priceOwnedChapters(strapi, buyer, course, isForeign) {
-  const owned = await collectUserOwnedChapters(strapi, buyer, course.documentId);
-  return calculateChapteredCoursePrice({
-    course,
-    userEnrolledChapterIds: owned.enrolledChapterIds,
-    userEnrolledChapterUuids: owned.enrolledChapterUuids,
-    isForeign: isForeign === true,
-  });
-}
-
 async function quoteChapteredCourse(strapi, buyer, course, isForeign) {
+  const owned = await collectUserOwnedChapters(strapi, buyer, course.documentId);
   let pricing;
   try {
-    pricing = await priceOwnedChapters(strapi, buyer, course, isForeign);
+    pricing = calculateChapteredCoursePrice({
+      course,
+      userEnrolledChapterIds: owned.enrolledChapterIds,
+      userEnrolledChapterUuids: owned.enrolledChapterUuids,
+      isForeign: isForeign === true,
+    });
   } catch (error) {
     unavailable(error.message, 400, 'INVALID_PRICE');
   }
@@ -159,16 +143,12 @@ async function assertOwnership(strapi, buyer, resolved) {
 
   // 1. استخراج تمام شناسه‌های عددی دوره در تمام نسخه‌های پیش‌نویس و منتشرشده
   let versions = [];
-  try {
-    const courseRepo = strapi.db?.query?.(COURSE_UID);
-    if (courseRepo && typeof courseRepo.findMany === 'function' && courseDocId) {
-      versions = (await courseRepo.findMany({
-        where: { documentId: courseDocId },
-        populate: ['chapters', 'users_permissions_users'],
-      })) || [];
-    }
-  } catch {
-    versions = [];
+  const courseRepo = strapi.db?.query?.(COURSE_UID);
+  if (courseRepo && typeof courseRepo.findMany === 'function' && courseDocId) {
+    versions = (await courseRepo.findMany({
+      where: { documentId: courseDocId },
+      populate: ['chapters', 'users_permissions_users'],
+    })) || [];
   }
   const courseVersionIds = new Set(
     (versions || []).map((v) => Number(v.id)).filter(Boolean)
@@ -204,19 +184,15 @@ async function assertOwnership(strapi, buyer, resolved) {
 
   // 4. بررسی خریدهای ثبت‌شده در لاگ بای‌مانی (api::byemoney-purchase-log)
   let purchaseLogs = [];
-  try {
-    const logRepo = strapi.db?.query?.('api::byemoney-purchase-log.byemoney-purchase-log');
-    if (logRepo && typeof logRepo.findMany === 'function' && (buyerDocId || buyerId)) {
-      const userIds = [buyerDocId, buyerId ? String(buyerId) : null].filter(Boolean);
-      purchaseLogs = (await logRepo.findMany({
-        where: {
-          strapiUserId: userIds.length === 1 ? userIds[0] : { $in: userIds },
-          status: 'processed',
-        },
-      })) || [];
-    }
-  } catch {
-    purchaseLogs = [];
+  const logRepo = strapi.db?.query?.('api::byemoney-purchase-log.byemoney-purchase-log');
+  if (logRepo && typeof logRepo.findMany === 'function' && (buyerDocId || buyerId)) {
+    const userIds = [buyerDocId, buyerId ? String(buyerId) : null].filter(Boolean);
+    purchaseLogs = (await logRepo.findMany({
+      where: {
+        strapiUserId: userIds.length === 1 ? userIds[0] : { $in: userIds },
+        status: 'processed',
+      },
+    })) || [];
   }
 
   const ownsFullCourseFromLog = purchaseLogs.some(
@@ -231,23 +207,19 @@ async function assertOwnership(strapi, buyer, resolved) {
   // 5. بررسی سفارش‌های پرداخت‌شدهٔ قبلی در استراپی (api::order.order)
   const confirmedStatuses = ['paid', 'confirmed', 'processing', 'shipped', 'delivered'];
   let paidOrders = [];
-  try {
-    const orderRepo = strapi.db?.query?.('api::order.order');
-    if (orderRepo && typeof orderRepo.findMany === 'function' && (buyerId || buyerDocId)) {
-      const userCriteria = buyerId ? { id: buyerId } : { documentId: buyerDocId };
-      paidOrders = (await orderRepo.findMany({
-        where: {
-          user: userCriteria,
-          $or: [
-            { orderStatus: { $in: confirmedStatuses } },
-            { paymentStatus: 'paid' },
-          ],
-        },
-        populate: ['items'],
-      })) || [];
-    }
-  } catch {
-    paidOrders = [];
+  const orderRepo = strapi.db?.query?.('api::order.order');
+  if (orderRepo && typeof orderRepo.findMany === 'function' && (buyerId || buyerDocId)) {
+    const userCriteria = buyerId ? { id: buyerId } : { documentId: buyerDocId };
+    paidOrders = (await orderRepo.findMany({
+      where: {
+        user: userCriteria,
+        $or: [
+          { orderStatus: { $in: confirmedStatuses } },
+          { paymentStatus: 'paid' },
+        ],
+      },
+      populate: ['items'],
+    })) || [];
   }
 
   const ownsFullCourseFromOrder = paidOrders.some((order) => {
@@ -269,9 +241,15 @@ async function assertOwnership(strapi, buyer, resolved) {
   // دورهٔ فصلی کامل فقط وقتی ممنوع است که خریدار همهٔ فصل‌ها را داشته باشد.
   if (!chapter) {
     if (course.isChaptered === true && Array.isArray(course.chapters) && course.chapters.length > 0) {
+      const owned = await collectUserOwnedChapters(strapi, buyer, course.documentId);
       let pricing;
       try {
-        pricing = await priceOwnedChapters(strapi, buyer, course, false);
+        pricing = calculateChapteredCoursePrice({
+          course,
+          userEnrolledChapterIds: owned.enrolledChapterIds,
+          userEnrolledChapterUuids: owned.enrolledChapterUuids,
+          isForeign: false,
+        });
       } catch (error) {
         unavailable(error.message, 400, 'INVALID_PRICE');
       }

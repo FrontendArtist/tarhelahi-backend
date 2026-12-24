@@ -42,6 +42,6 @@ node --test tests/order-price-hotfix.test.js tests/pending-checkout.test.js test
 
 ## مراجع مشترک
 
-[راهنمای اسناد](../../ByeMoney/docs/README.md)، [تصمیم‌ها](../../ByeMoney/docs/architecture/ByeMoney-Decisions.md)، [کارهای باز](../../ByeMoney/TASKS.md) و [باگ‌های محمد](../../ByeMoney/HOTFIXES.md).
+[راهنمای اسناد](../../ByeMoney/docs/README.md)، [تصمیم‌ها](../../ByeMoney/docs/architecture/ByeMoney-Decisions.md)، [کارهای باز](../../ByeMoney/TASKS.md) و [باگ‌های سایت فعلی](../../ByeMoney/HOTFIXES.md).
 
 شرح تغییرات در Git است. برای شاخه‌ها فهرست تغییرات، فهرست تسک یا قرارداد موازی نسازید.

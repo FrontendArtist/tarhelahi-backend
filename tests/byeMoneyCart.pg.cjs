@@ -18,10 +18,20 @@ test('رزرو و تحویل سبد روی PostgreSQL مستقل', { skip: proce
   const storage = new AsyncLocalStorage();
   const table = name => (storage.getStore() || knex)(`${schema}.${name}`);
   const names = { 'api::byemoney-cart.byemoney-cart': 'carts', 'api::course.course': 'courses',
-    'plugin::users-permissions.user': 'users', 'api::byemoney-purchase-log.byemoney-purchase-log': 'logs' };
-  const match = (item, where) => Object.entries(where).every(([key, value]) =>
-    key === 'chapters' ? (item.chapters || []).some(chapter => chapter.integrationId === value.integrationId) :
-    value && typeof value === 'object' && '$notNull' in value ? item[key] != null : item[key] === value);
+    'plugin::users-permissions.user': 'users', 'api::byemoney-purchase-log.byemoney-purchase-log': 'logs',
+    'api::order.order': 'orders' };
+  const match = (item, where) => Object.entries(where).every(([key, value]) => {
+    if (key === '$or') return value.some(clause => match(item, clause));
+    if (key === 'chapters') return (item.chapters || []).some(chapter => chapter.integrationId === value.integrationId);
+    if (value && typeof value === 'object' && !Array.isArray(value)) {
+      if ('$notNull' in value) return item[key] != null;
+      if ('$in' in value) return value.$in.includes(item[key]);
+      if (item[key] && typeof item[key] === 'object') return match(item[key], value);
+      if ('id' in value) return item[key] === value.id;
+      return false;
+    }
+    return item[key] === value;
+  });
   let couponService;
   const strapi = {
     contentType: () => ({}),
@@ -60,6 +70,35 @@ test('رزرو و تحویل سبد روی PostgreSQL مستقل', { skip: proce
           return { ...row.payload, id: row.id };
         },
         update: async ({ where, data }) => {
+          if (uid === 'api::course.course' && data?.users_permissions_users && typeof data.users_permissions_users === 'object' && !Array.isArray(data.users_permissions_users)) {
+            const { users_permissions_users: relationOp, ...restData } = data;
+            const courseRow = await table('courses').where({ id: where.id }).forUpdate().first();
+            if (!courseRow) return null;
+            const currentUsers = Array.isArray(courseRow.payload.users_permissions_users)
+              ? courseRow.payload.users_permissions_users
+              : [];
+            const connectIds = Array.isArray(relationOp.connect)
+              ? relationOp.connect.map(entry => (entry && typeof entry === 'object' ? entry.id : entry)).filter(id => id != null)
+              : [];
+            const mergedUsers = [...new Set([...currentUsers, ...connectIds])];
+            const nextCoursePayload = { ...courseRow.payload, ...restData, users_permissions_users: mergedUsers };
+            const [updatedCourse] = await table('courses')
+              .where({ id: where.id })
+              .update({ payload: JSON.stringify(nextCoursePayload) })
+              .returning('*');
+            for (const userId of connectIds) {
+              const userRow = await table('users').where({ id: userId }).forUpdate().first();
+              if (userRow) {
+                const currentCourses = Array.isArray(userRow.payload.courses) ? userRow.payload.courses : [];
+                const mergedCourses = [...new Set([...currentCourses, where.id])];
+                const nextUserPayload = { ...userRow.payload, courses: mergedCourses };
+                await table('users')
+                  .where({ id: userId })
+                  .update({ payload: JSON.stringify(nextUserPayload) });
+              }
+            }
+            return { ...updatedCourse.payload, id: updatedCourse.id };
+          }
           const [row] = await table(names[uid]).where({ id: where.id }).update({ payload: knex.raw('payload || ?::jsonb', [JSON.stringify(data)]) }).returning('*');
           return { ...row.payload, id: row.id };
         },
@@ -69,7 +108,7 @@ test('رزرو و تحویل سبد روی PostgreSQL مستقل', { skip: proce
   couponService = couponFactory({ strapi });
   const input = () => ({ cartId: randomUUID(), buyerExternalUserId: 'user-a', externalCourseIds: ['course-b', 'course-a'], couponCode: 'OFF' });
   const reset = async () => {
-    for (const name of ['carts', 'coupons', 'courses', 'users', 'logs']) await table(name).delete();
+    for (const name of ['carts', 'coupons', 'courses', 'users', 'logs', 'orders']) await table(name).delete();
     await table('coupons').insert({ code: 'OFF', used_count: 0 });
     await table('users').insert([{ payload: { documentId: 'user-a', confirmed: true, blocked: false, courses: [] } },
       { payload: { documentId: 'user-b', confirmed: true, blocked: false, courses: [] } }]);
@@ -78,22 +117,52 @@ test('رزرو و تحویل سبد روی PostgreSQL مستقل', { skip: proce
   };
   try {
     await knex.raw('CREATE SCHEMA ??', [schema]);
-    for (const name of ['carts', 'courses', 'users', 'logs']) await knex.schema.withSchema(schema).createTable(name, b => {
+    for (const name of ['carts', 'courses', 'users', 'logs', 'orders']) await knex.schema.withSchema(schema).createTable(name, b => {
       b.increments('id'); b.jsonb('payload');
       if (name === 'carts') b.string('cart_id').unique();
       if (name === 'logs') b.string('purchase_id').unique();
     });
     await knex.schema.withSchema(schema).createTable('coupons', b => { b.increments('id'); b.string('code'); b.integer('used_count'); });
+    const stripSupplyCost = items => items.map(({ unitSupplyCostAmount, unitSupplyCostCurrency, ...rest }) => rest);
+    const assertSupplyCostContract = (previewItems, preparedItems) => {
+      for (const item of previewItems) {
+        assert.equal(Object.hasOwn(item, 'unitSupplyCostAmount'), false);
+        assert.equal(Object.hasOwn(item, 'unitSupplyCostCurrency'), false);
+      }
+      for (const item of preparedItems) {
+        assert.equal(Object.hasOwn(item, 'unitSupplyCostAmount'), true);
+        assert.equal(Object.hasOwn(item, 'unitSupplyCostCurrency'), true);
+        assert.equal(item.unitSupplyCostAmount, null);
+        assert.equal(item.unitSupplyCostCurrency, null);
+      }
+      assert.deepEqual(stripSupplyCost(preparedItems), previewItems);
+    };
     await t.test('پیش‌نمایش مکرر رکورد یا رزرو ایجاد نمی‌کند و پرداخت همان قیمت را تثبیت می‌کند', async () => {
       await reset(); const request = input();
       const previews = await Promise.all(Array.from({ length: 5 }, () => service.preview(strapi, request)));
-      for (const quote of previews) assert.equal(quote.priceInNoor, 189);
+      for (const quote of previews) {
+        assert.equal(quote.priceInNoor, 189);
+        for (const item of quote.courses) {
+          assert.equal(Object.hasOwn(item, 'unitSupplyCostAmount'), false);
+          assert.equal(Object.hasOwn(item, 'unitSupplyCostCurrency'), false);
+        }
+      }
       assert.equal((await table('carts').select()).length, 0);
       assert.equal((await table('coupons').first()).used_count, 0);
       const reserved = await service.prepare(strapi, request);
-      assert.deepEqual(reserved.items, previews[0].courses);
+      assertSupplyCostContract(previews[0].courses, reserved.items);
       assert.equal((await table('carts').select()).length, 1);
       assert.equal((await table('coupons').first()).used_count, 1);
+
+      const chapterId = randomUUID();
+      await table('courses').whereRaw("payload->>'documentId' = 'course-a'").update({
+        payload: knex.raw('payload || ?::jsonb', [JSON.stringify({ isChaptered: true,
+          chapters: [{ id: 201, integrationId: chapterId, title: 'فصل ۱', price: 105 }] })]),
+      });
+      const chapterRequest = { ...input(), couponCode: null, externalCourseIds: [chapterId] };
+      const chapterPreview = await service.preview(strapi, chapterRequest);
+      const chapterReserved = await service.prepare(strapi, chapterRequest);
+      assertSupplyCostContract(chapterPreview.courses, chapterReserved.items);
     });
     await t.test('تکرار و رقابت همان سبد فقط یک رزرو می‌سازند و قیمت ۱۸۹ ثابت می‌ماند', async () => {
       await reset(); const request = input();
@@ -134,24 +203,63 @@ test('رزرو و تحویل سبد روی PostgreSQL مستقل', { skip: proce
       await assert.rejects(service.prepare(strapi, winner));
     });
     await t.test('تحویل تمام دوره‌ها و کوپن در تکرار و رقابت یک بار نهایی می‌شوند', async () => {
-      await reset(); const request = input(); await service.prepare(strapi, request);
+      await reset();
+      const courseABefore = await table('courses').whereRaw("payload->>'documentId' = 'course-a'").first();
+      const courseBBefore = await table('courses').whereRaw("payload->>'documentId' = 'course-b'").first();
+      const userABefore = await table('users').whereRaw("payload->>'documentId' = 'user-a'").first();
+      const userBBefore = await table('users').whereRaw("payload->>'documentId' = 'user-b'").first();
+      await strapi.db.query('api::course.course').update({
+        where: { id: courseABefore.id },
+        data: { users_permissions_users: { connect: [userBBefore.id] } },
+      });
+      const request = input(); await service.prepare(strapi, request);
       const commit = { ...request, purchaseIds: [randomUUID(), randomUUID()] };
       await Promise.all([service.transition(strapi, commit, 'commit'), service.transition(strapi, commit, 'commit')]);
       assert.equal((await table('logs').select()).length, 2);
       assert.equal((await table('coupons').first()).used_count, 1);
       const user = await strapi.db.query('plugin::users-permissions.user').findOne({ where: { documentId: 'user-a' }, populate: ['courses'] });
       assert.deepEqual(user.courses.map(course => course.documentId).sort(), ['course-a', 'course-b']);
+      const userARow = await table('users').where({ id: userABefore.id }).first();
+      const userBRow = await table('users').where({ id: userBBefore.id }).first();
+      const courseARow = await table('courses').where({ id: courseABefore.id }).first();
+      const courseBRow = await table('courses').where({ id: courseBBefore.id }).first();
+      assert.deepEqual([...userARow.payload.courses].sort((a, b) => a - b), [courseABefore.id, courseBBefore.id].sort((a, b) => a - b));
+      assert.deepEqual(userBRow.payload.courses, [courseABefore.id]);
+      assert.deepEqual([...courseARow.payload.users_permissions_users].sort((a, b) => a - b), [userABefore.id, userBBefore.id].sort((a, b) => a - b));
+      assert.deepEqual(courseBRow.payload.users_permissions_users, [userABefore.id]);
+      await strapi.db.query('api::course.course').update({
+        where: { id: courseABefore.id },
+        data: { users_permissions_users: { connect: [userABefore.id] } },
+      });
+      const courseAAfterRepeat = await table('courses').where({ id: courseABefore.id }).first();
+      const userAAfterRepeat = await table('users').where({ id: userABefore.id }).first();
+      assert.deepEqual([...courseAAfterRepeat.payload.users_permissions_users].sort((a, b) => a - b), [userABefore.id, userBBefore.id].sort((a, b) => a - b));
+      assert.deepEqual([...userAAfterRepeat.payload.courses].sort((a, b) => a - b), [courseABefore.id, courseBBefore.id].sort((a, b) => a - b));
       await assert.rejects(service.transition(strapi, commit, 'release'));
       await assert.rejects(service.transition(strapi, { ...commit, purchaseIds: [randomUUID(), randomUUID()] }, 'commit'));
     });
     await t.test('خطای قلم دوم کل تحویل را rollback می‌کند و رزرو برای بازیابی می‌ماند', async () => {
-      await reset(); const request = input(); await service.prepare(strapi, request);
+      await reset();
+      const courseABefore = await table('courses').whereRaw("payload->>'documentId' = 'course-a'").first();
+      const userBBefore = await table('users').whereRaw("payload->>'documentId' = 'user-b'").first();
+      await strapi.db.query('api::course.course').update({
+        where: { id: courseABefore.id },
+        data: { users_permissions_users: { connect: [userBBefore.id] } },
+      });
+      const request = input(); await service.prepare(strapi, request);
       await table('courses').whereRaw("payload->>'documentId' = 'course-b'").delete();
       await assert.rejects(service.transition(strapi, { ...request, purchaseIds: [randomUUID(), randomUUID()] }, 'commit'));
       assert.equal((await table('logs').select()).length, 0);
       const user = await table('users').whereRaw("payload->>'documentId' = 'user-a'").first();
+      const userBAfter = await table('users').where({ id: userBBefore.id }).first();
+      const courseAAfter = await table('courses').where({ id: courseABefore.id }).first();
+      const cart = await table('carts').first();
       assert.deepEqual(user.payload.courses, []);
-      assert.equal((await table('carts').first()).payload.state, 'reserved');
+      assert.deepEqual(userBAfter.payload.courses, [courseABefore.id]);
+      assert.deepEqual(courseAAfter.payload.users_permissions_users, [userBBefore.id]);
+      assert.equal(cart.payload.state, 'reserved');
+      assert.equal(cart.payload.purchaseIds, undefined);
+      assert.equal((await table('coupons').first()).used_count, 1);
     });
     await t.test('آزادسازی پیش از پاسخ آماده‌سازی، رزرو دیرهنگام نمی‌سازد', async () => {
       await reset(); const request = input(); await service.transition(strapi, request, 'release');
@@ -175,8 +283,16 @@ test('رزرو و تحویل سبد روی PostgreSQL مستقل', { skip: proce
       await Promise.all([service.prepare(strapi, first), service.prepare(strapi, second)]);
       await Promise.all([first, second].map(request => service.transition(strapi,
         { ...request, purchaseIds: [randomUUID(), randomUUID()] }, 'commit')));
-      for (const course of await table('courses').select()) assert.equal(course.payload.users_permissions_users.length, 2);
-      for (const user of await table('users').select()) assert.equal(user.payload.courses.length, 2);
+      const courses = await table('courses').select();
+      const users = await table('users').select();
+      const expectedUserIds = users.map(u => u.id).sort((a, b) => a - b);
+      const expectedCourseIds = courses.map(c => c.id).sort((a, b) => a - b);
+      for (const course of courses) {
+        assert.deepEqual([...course.payload.users_permissions_users].sort((a, b) => a - b), expectedUserIds);
+      }
+      for (const user of users) {
+        assert.deepEqual([...user.payload.courses].sort((a, b) => a - b), expectedCourseIds);
+      }
     });
     const chapterFixture = async () => {
       await reset();
@@ -227,6 +343,31 @@ test('رزرو و تحویل سبد روی PostgreSQL مستقل', { skip: proce
       assert.equal(buyer.payload.enrolledChapters, undefined);
       assert.equal((await table('logs').select()).length, 0);
       assert.equal((await table('carts').first()).payload.state, 'reserved');
+    });
+    await t.test('شکست کوئری سفارش داخل تراکنش بلعیده نمی‌شود و تراکنش بدون ۲۵P02 rollback می‌شود', async () => {
+      await reset();
+      const { collectUserOwnedChapters } = require('../src/services/chapterCatalog');
+      const request = input();
+      const failingStrapi = {
+        ...strapi,
+        db: {
+          ...strapi.db,
+          query: uid => uid === 'api::order.order' ? {
+            findMany: async () => {
+              await table('nonexistent_orders_table').select();
+            },
+          } : strapi.db.query(uid),
+        },
+      };
+      await assert.rejects(service.prepare(failingStrapi, request), error => error.code === '42P01');
+      assert.equal((await table('carts').select()).length, 0);
+      assert.equal((await table('coupons').first()).used_count, 0);
+
+      const buyer = await table('users').whereRaw("payload->>'documentId' = 'user-a'").first();
+      await assert.rejects(
+        strapi.db.transaction(() => collectUserOwnedChapters(failingStrapi, { ...buyer.payload, id: buyer.id }, 'course-a')),
+        error => error.code === '42P01',
+      );
     });
   } finally {
     await knex.raw('DROP SCHEMA ?? CASCADE', [schema]); await knex.destroy();

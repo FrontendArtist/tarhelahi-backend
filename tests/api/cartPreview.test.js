@@ -17,6 +17,9 @@ function fixture(overrides = {}) {
     }),
     db: { transaction: writes, query: uid => {
       if (uid === 'api::course.course') return { findOne: async () => null };
+      if (uid === 'api::byemoney-purchase-log.byemoney-purchase-log' || uid === 'api::order.order') {
+        return { findMany: async () => [], create: writes, update: writes };
+      }
       if (uid !== 'plugin::users-permissions.user') throw new Error('پیش‌نمایش نباید جدول رزرو را بخواند.');
       return { findOne: async () => ({ documentId: 'buyer', confirmed: true, blocked: false, courses: [] }), create: writes, update: writes };
     } },
