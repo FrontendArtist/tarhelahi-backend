@@ -341,6 +341,7 @@ test('order lifecycles, gateway-payment-attempt lifecycles, revenue-stats, and p
 
   // 3. order lifecycles syncUserPurchases with Persian orderStatus
   let connectedUserId = null;
+  const course = { id: 10, documentId: 'course-doc-10', title: 'Course 10', slug: 'course-10', chapters: [] };
   global.strapi = {
     documents: () => ({
       findOne: async () => ({
@@ -354,8 +355,13 @@ test('order lifecycles, gateway-payment-attempt lifecycles, revenue-stats, and p
     }),
     db: {
       query: (uid) => ({
-        findOne: async () => (uid === 'plugin::users-permissions.user' ? { id: 77, phoneNumber: '' } : null),
-        findMany: async () => [{ id: 10, title: 'Course 10', slug: 'course-10', chapters: [] }],
+        findOne: async ({ where }) => {
+          if (uid === 'plugin::users-permissions.user' && where.id === 77) return { id: 77, phoneNumber: '' };
+          if (uid === 'api::course.course' && where.id === course.id) return course;
+          return null;
+        },
+        findMany: async ({ where }) => uid === 'api::course.course' &&
+          (where?.documentId === course.documentId || where?.id?.$in?.includes(course.id)) ? [course] : [],
         update: async ({ data }) => {
           connectedUserId = data?.users_permissions_users?.connect?.[0] ?? connectedUserId;
         },
