@@ -59,6 +59,25 @@ describe('gatewayReviewRecovery', () => {
     expect(attemptQuery.update).not.toHaveBeenCalledWith(expect.objectContaining({ data: { status: expect.anything() } }));
   });
 
+
+  it('opens one delivery review for an old created attempt only after token lease expiry', async () => {
+    const attempt = { id: 9, resNum: 'TR-CREATED', status: 'created', tokenIssuedAtUtc: null,
+      createdAt: new Date(Date.now() - 31 * 60_000).toISOString() };
+    attemptQuery.findMany.mockResolvedValue([attempt]);
+    attemptQuery.updateMany.mockResolvedValueOnce({ count: 0 }).mockResolvedValueOnce({ count: 1 });
+    attemptQuery.update.mockResolvedValue({});
+    reviewCases.getOrCreateCase.mockResolvedValue({ created: true });
+    await recovery.scanNoCallbackAttempts(strapi);
+    expect(reviewCases.getOrCreateCase).not.toHaveBeenCalled();
+    await recovery.scanNoCallbackAttempts(strapi);
+    expect(reviewCases.getOrCreateCase).toHaveBeenCalledWith(strapi, attempt, 'DELIVERY_UNKNOWN', expect.any(Object));
+    expect(attemptQuery.updateMany).toHaveBeenCalledWith(expect.objectContaining({
+      where: expect.objectContaining({ status: 'created', $and: expect.arrayContaining([
+        { $or: [{ recoveryLeaseUntilUtc: null }, { recoveryLeaseUntilUtc: { $lt: expect.any(String) } }] },
+      ]) }),
+    }));
+  });
+
   it('uses createdAt for an old attempt with no token timestamp and reports the fallback count', async () => {
     const attempt = { id: 8, resNum: 'TR-00000008', topUpRequestId: 'topup-8',
       tokenIssuedAtUtc: null, createdAt: new Date(Date.now() - 31 * 60_000).toISOString() };

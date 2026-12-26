@@ -39,6 +39,10 @@ function createCtx(body = {}) {
 function matchesWhere(row, where) {
   if (!where) return true;
   for (const [key, cond] of Object.entries(where)) {
+    if (key === '$and') {
+      if (!cond.every((sub) => matchesWhere(row, sub))) return false;
+      continue;
+    }
     if (key === '$or') {
       if (!cond.some((sub) => matchesWhere(row, sub))) return false;
       continue;
@@ -46,6 +50,7 @@ function matchesWhere(row, where) {
     const val = row[key];
     if (cond && typeof cond === 'object' && !Array.isArray(cond)) {
       if ('$in' in cond && !cond.$in.includes(val)) return false;
+      if ('$gt' in cond && (val == null || Date.parse(val) <= Date.parse(cond.$gt))) return false;
       if ('$lt' in cond) {
         if (val == null || Date.parse(val) >= Date.parse(cond.$lt)) return false;
       }
@@ -221,4 +226,28 @@ describe('HOTFIX-GATEWAY-FIX-2 (H01): atomic token-claim & token-result', () => 
     expect(rows[0].recoveryLeaseUntilUtc).toBeNull();
     expect(rows[0].status).toBe('token_issued');
   });
+
+  test('paid callback invalidates an in-flight token reissue lease and prevents replay', async () => {
+    const { strapi, rows } = createStrapiMock([{ id: 1, resNum: 'RACE', status: 'token_issued', refNum: null, recoveryLeaseUntilUtc: null }]);
+    const ctrl = controllerFactory({ strapi });
+    const issue = createCtx({ resNum: 'RACE' });
+    await ctrl.claimTokenIssue(issue);
+    const callback = createCtx({ resNum: 'RACE', refNum: 'BANK' });
+    await ctrl.claim(callback);
+    expect(callback.body.claimed).toBe(true);
+    const result = createCtx({ resNum: 'RACE', leaseUntil: issue.body.leaseUntil, result: 'token_issued' });
+    await ctrl.completeTokenIssue(result);
+    expect(result.status).toBe(409);
+    expect(rows[0]).toMatchObject({ status: 'verifying', refNum: 'BANK' });
+  });
+
+  test('expired matching lease cannot complete a token issue', async () => {
+    const lease = '2020-01-01T00:00:00.000Z';
+    const { strapi } = createStrapiMock([{ id: 1, resNum: 'OLD', status: 'created', recoveryLeaseUntilUtc: lease }]);
+    const ctrl = controllerFactory({ strapi });
+    const result = createCtx({ resNum: 'OLD', leaseUntil: lease, result: 'token_issued' });
+    await ctrl.completeTokenIssue(result);
+    expect(result.status).toBe(409);
+  });
+
 });

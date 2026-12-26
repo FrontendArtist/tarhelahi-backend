@@ -80,6 +80,16 @@ module.exports = createCoreController('api::gateway-payment-attempt.gateway-paym
   async claim(ctx) {
     const resNum = String(ctx.request.body?.resNum || '');
     if (!resNum) return ctx.badRequest();
+    const refNum = String(ctx.request.body?.refNum || '').trim();
+    if (refNum) {
+      const result = await strapi.db.query(ATTEMPT_UID).updateMany({
+        where: { resNum, status: { $in: CLAIMABLE_TOKEN_STATUSES },
+          $or: [{ refNum: null }, { refNum }] },
+        data: { status: 'verifying', refNum, recoveryLeaseUntilUtc: new Date(Date.now() + 5 * 60_000).toISOString() },
+      });
+      ctx.body = { claimed: result.count === 1 };
+      return;
+    }
     const result = await strapi.db.query('api::gateway-payment-attempt.gateway-payment-attempt').updateMany({
       where: { resNum, status: 'token_issued',
         $or: [{ recoveryLeaseUntilUtc: null }, { recoveryLeaseUntilUtc: { $lt: new Date().toISOString() } }] },
@@ -98,6 +108,7 @@ module.exports = createCoreController('api::gateway-payment-attempt.gateway-paym
       where: {
         resNum,
         status: { $in: CLAIMABLE_TOKEN_STATUSES },
+        refNum: null,
         $or: [{ recoveryLeaseUntilUtc: null }, { recoveryLeaseUntilUtc: { $lt: nowIso } }],
       },
       data: { recoveryLeaseUntilUtc: leaseUntil },
@@ -152,7 +163,7 @@ module.exports = createCoreController('api::gateway-payment-attempt.gateway-paym
         const locked = await attempts.findOne({ where: { resNum } });
         if (!locked) return { notFound: true };
         const lockedStatus = normalizeAttemptStatus(locked);
-        if (!CLAIMABLE_TOKEN_STATUSES.includes(lockedStatus) || !sameLease(locked.recoveryLeaseUntilUtc, leaseUntil)) {
+        if (!CLAIMABLE_TOKEN_STATUSES.includes(lockedStatus) || locked.refNum || Date.parse(leaseUntil) <= Date.now() || !sameLease(locked.recoveryLeaseUntilUtc, leaseUntil)) {
           return { conflict: true, status: lockedStatus, attempt: locked };
         }
         const updated = await attempts.update({
@@ -195,7 +206,8 @@ module.exports = createCoreController('api::gateway-payment-attempt.gateway-paym
       where: {
         resNum,
         status: { $in: FAILABLE_TOKEN_STATUSES },
-        recoveryLeaseUntilUtc: leaseUntil,
+        refNum: null,
+        $and: [{ recoveryLeaseUntilUtc: leaseUntil }, { recoveryLeaseUntilUtc: { $gt: nowIso } }],
       },
       data: updateData,
     });
@@ -292,6 +304,12 @@ module.exports = createCoreController('api::gateway-payment-attempt.gateway-paym
     if (!event) return ctx.notFound();
     if (event.deliveryStatus !== 'delivered')
       await events.update({ where: { eventId }, data: { deliveryStatus: 'delivered', deliveryError: null } });
+    if (event.kind === 'Unpaid' && event.rawPayload?.tokenRequest?.success === false) {
+      await strapi.db.query(ATTEMPT_UID).updateMany({
+        where: { resNum: event.resNum, status: 'pending_sync', refNum: null },
+        data: { status: 'failed' },
+      });
+    }
     ctx.body = { delivered: true };
   },
 }));
