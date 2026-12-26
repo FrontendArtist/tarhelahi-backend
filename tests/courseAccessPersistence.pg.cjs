@@ -740,6 +740,73 @@ test('Course access persistence on real Strapi 5 + isolated PostgreSQL', { skip:
       assert.deepEqual(linksReplay.pubUsers, [user.id]);
     });
 
+    await t.test('Legacy concurrent chapter orders preserve both chapter lists without granting full course', async () => {
+      const user = await createTestUser('legacychapters');
+      const course = await createPublishedCourse({
+        title: 'LegacyChapterRace',
+        isChaptered: true,
+        chapters: [{ title: 'Existing', price: 100 }, { title: 'First', price: 100 }, { title: 'Second', price: 100 }],
+      });
+      const [existing, first, second] = course.chapters;
+      const userRepo = app.db.query('plugin::users-permissions.user');
+      await userRepo.update({
+        where: { id: user.id },
+        data: {
+          enrolledChapters: [existing.id],
+          enrolledChapterIntegrationIds: [existing.integrationId.toLowerCase()],
+        },
+      });
+      const orders = [];
+      for (const chapter of [first, second]) {
+        orders.push(await app.documents('api::order.order').create({
+          data: {
+            fullName: 'Test Buyer',
+            address: 'Tehran Test Address',
+            postalCode: '1234567890',
+            phone: '09120000099',
+            email: user.email,
+            totalPrice: 100,
+            orderStatus: 'در انتظار',
+            paymentStatus: 'در انتظار پرداخت',
+            user: user.documentId,
+            items: [{
+              __component: 'order.course-order-item',
+              courseId: course.id,
+              chapterId: chapter.id,
+              chapterIntegrationId: chapter.integrationId,
+              title: chapter.title,
+              slug: course.slug,
+              price: 100,
+            }],
+          },
+        }));
+      }
+      const pay = (order) => app.documents('api::order.order').update({
+        documentId: order.documentId,
+        data: { orderStatus: 'پرداخت شده', paymentStatus: 'پرداخت شده' },
+      });
+      await Promise.all(orders.map(pay));
+
+      const assertAccess = async () => {
+        const fresh = await userRepo.findOne({ where: { id: user.id } });
+        assert.deepEqual([...fresh.enrolledChapters].sort((a, b) => a - b),
+          [existing.id, first.id, second.id].sort((a, b) => a - b));
+        assert.deepEqual([...fresh.enrolledChapterIntegrationIds].sort(),
+          [existing, first, second].map((chapter) => chapter.integrationId.toLowerCase()).sort());
+        const links = await getCourseLinks(course.documentId);
+        assert.deepEqual(links.draftUsers, []);
+        assert.deepEqual(links.pubUsers, []);
+        for (const order of orders) {
+          const saved = await app.documents('api::order.order').findOne({ documentId: order.documentId });
+          assert.equal(saved.paymentStatus, 'paid');
+          assert.equal(Number(saved.totalPrice), 100);
+        }
+      };
+      await assertAccess();
+      for (const order of [...orders].reverse()) await pay(order);
+      await assertAccess();
+    });
+
     await t.test('14. Numeric ID and documentId confirmPurchase serialize on the same canonical locks', async () => {
       const userA = await createTestUser('numlockA');
       const userB = await createTestUser('numlockB');

@@ -211,6 +211,42 @@ test('registerDbLifecycles translates all hooks to Persian and mutates afterFind
   assert.equal(cmResult.orderStatus, 'ارسال شده');
 });
 
+test('documentMiddleware preserves Persian labels for nested reads during write actions and translates outer result', async () => {
+  const mw = financialEnums.documentMiddleware();
+  let registeredSub = null;
+  financialEnums.registerDbLifecycles({
+    db: { lifecycles: { subscribe(sub) { registeredSub = sub; return () => {}; } } },
+  });
+
+  const internalLoaded = { id: 1, orderStatus: 'در انتظار', paymentMethod: 'آنلاین', paymentStatus: 'در انتظار پرداخت' };
+  const nestedDocResult = { id: 1, orderStatus: 'پرداخت شده', paymentMethod: 'آنلاین', paymentStatus: 'پرداخت شده' };
+
+  const outerCtx = {
+    uid: 'api::order.order',
+    action: 'update',
+    params: { data: { orderStatus: 'paid', paymentStatus: 'paid' } },
+  };
+  const outerRes = await mw(outerCtx, async () => {
+    // Simulated Strapi internal db.query.findOne inside update
+    registeredSub.afterFindOne({ model: { uid: 'api::order.order' }, result: internalLoaded });
+    assert.equal(internalLoaded.orderStatus, 'در انتظار');
+    assert.equal(internalLoaded.paymentMethod, 'آنلاین');
+    assert.equal(internalLoaded.paymentStatus, 'در انتظار پرداخت');
+
+    // Simulated nested documentService.findOne / publish inside update
+    const innerRes = await mw({ uid: 'api::order.order', action: 'findOne', params: {} }, async () => nestedDocResult);
+    assert.equal(innerRes.orderStatus, 'پرداخت شده');
+    assert.equal(innerRes.paymentMethod, 'آنلاین');
+    assert.equal(innerRes.paymentStatus, 'پرداخت شده');
+    return innerRes;
+  });
+
+  // Outermost REST/API caller still receives English codes
+  assert.equal(outerRes.orderStatus, 'paid');
+  assert.equal(outerRes.paymentMethod, 'online');
+  assert.equal(outerRes.paymentStatus, 'paid');
+});
+
 test('migrateFinancialEnums updates legacy English values using metadata and skips missing tables', async () => {
   const updates = [];
   const fakeKnex = (tableName) => ({

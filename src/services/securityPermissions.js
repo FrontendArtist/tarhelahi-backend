@@ -29,11 +29,13 @@ const REQUIRED_PUBLIC_ACTIONS = [
 const ADMIN_ROLE_TYPES = ['administrator', 'admin'];
 
 const REQUIRED_ADMIN_ACTIONS = [
-  // Custom admin routes use `auth: { scope: [] }` + `global::is-admin-or-api-token`, so Strapi's
-  // users-permissions strategy still requires explicit DB permission entries on admin roles.
+  // Custom admin routes use `auth: { scope: [] }` or explicit scopes (e.g. `api::order.order.update`
+  // on `recover-delivery`) + `global::is-admin-or-api-token`, so Strapi's users-permissions strategy
+  // requires explicit DB permission entries on admin roles.
   'api::visitor-stat.visitor-stat.stats',
   'api::order.order.revenueStats',
   'api::order.order.bulkSettle',
+  'api::order.order.update',
   'api::product.product.reorder',
   'api::shipping-origin.shipping-origin.find',
   'api::shipping-origin.shipping-origin.findOne',

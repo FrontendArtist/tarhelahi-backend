@@ -2,7 +2,9 @@
 
 const {
   REQUIRED_PUBLIC_ACTIONS,
+  REQUIRED_ADMIN_ACTIONS,
   ensurePublicPermissions,
+  ensureAdminPermissions,
 } = require('../../src/services/securityPermissions');
 
 describe('securityPermissions - ensurePublicPermissions', () => {
@@ -47,5 +49,38 @@ describe('securityPermissions - ensurePublicPermissions', () => {
       { action: 'api::shipping-origin.shipping-origin.find', role: 2 },
       { action: 'api::shipping-origin.shipping-origin.findOne', role: 2 },
     ]);
+  });
+});
+
+describe('securityPermissions - ensureAdminPermissions', () => {
+  it('grants api::order.order.update to admin roles so recover-delivery works with admin JWT', async () => {
+    const created = [];
+    const strapi = {
+      log: { info: jest.fn() },
+      db: {
+        query: (uid) => {
+          if (uid === 'plugin::users-permissions.role') {
+            return {
+              findMany: jest.fn().mockResolvedValue([{ id: 3, type: 'administrator' }]),
+            };
+          }
+          if (uid === 'plugin::users-permissions.permission') {
+            return {
+              findMany: jest.fn().mockResolvedValue([]),
+              create: jest.fn().mockImplementation(async ({ data }) => {
+                created.push(data);
+                return { id: 200 + created.length, ...data };
+              }),
+            };
+          }
+          return null;
+        },
+      },
+    };
+
+    expect(REQUIRED_ADMIN_ACTIONS).toContain('api::order.order.update');
+    const result = await ensureAdminPermissions(strapi);
+    expect(result.added).toBe(REQUIRED_ADMIN_ACTIONS.length);
+    expect(created).toContainEqual({ action: 'api::order.order.update', role: 3 });
   });
 });
