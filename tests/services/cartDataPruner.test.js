@@ -49,7 +49,7 @@ describe('cartDataPruner', () => {
     expect(savedData.revision).toBe(1);
   });
 
-  it('sets cartData to null when all items in cartData are committed', async () => {
+  it('preserves an empty versioned cart when all items are committed', async () => {
     let savedData = 'unchanged';
     const strapi = {
       log: { warn: jest.fn() },
@@ -77,7 +77,7 @@ describe('cartDataPruner', () => {
     ]);
 
     expect(result).toEqual({ pruned: 1, remainingCount: 0, revision: 1 });
-    expect(savedData).toBeNull();
+    expect(savedData).toMatchObject({ revision: 1, state: { items: [], itemsCount: 0, totalPrice: 0 } });
   });
 
   it('decrements purchased quantity, keeps surplus quantity and newly added items, and increments revision', async () => {
@@ -174,5 +174,16 @@ describe('cartDataPruner', () => {
 
     expect(result).toEqual({ pruned: 0, skipped: 'revision_mismatch' });
     expect(updateMock).not.toHaveBeenCalled();
+  });
+  it.each([true, false])('preserves the original SQL error when inside a transaction (trx=%s)', async (transactional) => {
+    const error = Object.assign(new Error('SQL failed'), { code: '42703' });
+    const strapi = { log: { warn: jest.fn() }, db: { query: () => ({
+      findOne: jest.fn().mockRejectedValue(error),
+    }) } };
+    const result = pruneCommittedItemsFromUserCartData(strapi, 'buyer', [{ type: 'product', externalId: 'p1' }],
+      transactional ? { trx: jest.fn() } : {});
+    if (transactional) await expect(result).rejects.toBe(error);
+    else await expect(result).resolves.toEqual({ pruned: 0 });
+    expect(strapi.log.warn).toHaveBeenCalledTimes(1);
   });
 });

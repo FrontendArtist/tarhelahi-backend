@@ -211,7 +211,7 @@ async function transition(strapi, trx, cart, input, action) {
     where: { id: cart.id },
     data: { state: 'committed', purchaseIds: input.purchaseIds },
   });
-  await pruneCommittedItemsFromUserCartData(strapi, input.buyerExternalUserId, cart.snapshot?.items || []);
+  await pruneCommittedItemsFromUserCartData(strapi, input.buyerExternalUserId, cart.snapshot?.items || [], { trx });
   return { success: true };
 }
 

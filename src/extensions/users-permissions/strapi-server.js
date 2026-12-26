@@ -81,6 +81,16 @@ module.exports = (plugin) => {
       }
     }
 
+    if (requestBody && Object.hasOwn(requestBody, 'cartData')) {
+      if (Object.keys(requestBody).length !== 1) return ctx.badRequest('Cart updates must be separate.');
+      const { saveCartData } = require('../../services/cartDataSave');
+      const result = await saveCartData(strapi, id, requestBody.cartData);
+      ctx.status = result.status;
+      const code = { 400: 'CART_UPDATE_INVALID', 404: 'CART_USER_NOT_FOUND', 409: 'CART_REVISION_CONFLICT' }[result.status];
+      ctx.body = { id, ...(result.cartData !== undefined && { cartData: result.cartData }), ...(code && { code }) };
+      return;
+    }
+
     const hasIdentityField = byeMoneySyncService.hasIdentityFieldsInPayload(requestBody);
 
     let userBefore = null;
