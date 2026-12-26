@@ -189,4 +189,24 @@ describe('Users-Permissions Security Lockdown (M1)', () => {
       expect(updateCtx.forbidden).not.toHaveBeenCalled();
     }
   });
+  test.each([
+    [{ status: 400 }, 'CART_UPDATE_INVALID'],
+    [{ status: 404 }, 'CART_USER_NOT_FOUND'],
+    [{ status: 409, cartData: null }, 'CART_REVISION_CONFLICT'],
+  ])('cart write error status maps accurately to %s', async (result, code) => {
+    const previous = global.strapi;
+    global.strapi = {};
+    const save = jest.spyOn(require('../../src/services/cartDataSave'), 'saveCartData').mockResolvedValue(result);
+    try {
+      const ctx = { params: { id: '99' }, state: { auth: { strategy: { name: 'api-token' } } },
+        request: { body: { cartData: { revision: null, state: { items: [] } } } }, badRequest: jest.fn() };
+      await extended.controllers.user.update(ctx);
+      expect(ctx.status).toBe(result.status);
+      expect(ctx.body).toEqual({ id: '99', code, ...(result.cartData !== undefined && { cartData: result.cartData }) });
+      expect(originalUpdate).not.toHaveBeenCalled();
+    } finally {
+      save.mockRestore();
+      global.strapi = previous;
+    }
+  });
 });
