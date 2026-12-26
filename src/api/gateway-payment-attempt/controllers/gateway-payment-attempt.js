@@ -8,8 +8,9 @@ const { toCode } = require('../../../services/financialEnums');
 const { getOrCreateCase, appendEvidence, addHistory } = require('../../../services/gatewayReviewCases');
 const { sendPendingReviewOpens } = require('../../../services/gatewayReviewRecovery');
 
-const CLAIMABLE_TOKEN_STATUSES = ['created', 'token_issued', 'failed', 'cancelled'];
-const FAILABLE_TOKEN_STATUSES = ['created', 'failed', 'cancelled'];
+const CALLBACK_STATUSES = ['created', 'token_issued', 'failed', 'cancelled'];
+const CLAIMABLE_TOKEN_STATUSES = ['created', 'token_issued'];
+const TOKEN_UNRESOLVED = 'TOKEN_ISSUE_UNRESOLVED';
 const POST_TOKEN_STATUSES = [
   'verifying',
   'verified',
@@ -83,7 +84,7 @@ module.exports = createCoreController('api::gateway-payment-attempt.gateway-paym
     const refNum = String(ctx.request.body?.refNum || '').trim();
     if (refNum) {
       const result = await strapi.db.query(ATTEMPT_UID).updateMany({
-        where: { resNum, status: { $in: CLAIMABLE_TOKEN_STATUSES },
+        where: { resNum, status: { $in: CALLBACK_STATUSES },
           $or: [{ refNum: null }, { refNum }] },
         data: { status: 'verifying', refNum, recoveryLeaseUntilUtc: new Date(Date.now() + 5 * 60_000).toISOString() },
       });
@@ -101,17 +102,18 @@ module.exports = createCoreController('api::gateway-payment-attempt.gateway-paym
     const resNum = String(ctx.request.body?.resNum || '').trim();
     if (!resNum) return ctx.badRequest();
     const nowMs = Date.now();
-    const nowIso = new Date(nowMs).toISOString();
     const leaseUntil = new Date(nowMs + TOKEN_ISSUE_LEASE_MS).toISOString();
     const attempts = strapi.db.query(ATTEMPT_UID);
+    // نشان پیش از تماس با بانک ثبت می‌شود تا قطع فرایند یا انقضای قفل مجوز صدور دوباره نشود.
     const claim = await attempts.updateMany({
       where: {
         resNum,
         status: { $in: CLAIMABLE_TOKEN_STATUSES },
         refNum: null,
-        $or: [{ recoveryLeaseUntilUtc: null }, { recoveryLeaseUntilUtc: { $lt: nowIso } }],
+        recoveryLeaseUntilUtc: null,
+        $or: [{ lastError: null }, { lastError: { $ne: TOKEN_UNRESOLVED } }],
       },
-      data: { recoveryLeaseUntilUtc: leaseUntil },
+      data: { recoveryLeaseUntilUtc: leaseUntil, lastError: TOKEN_UNRESOLVED },
     });
     const attempt = await attempts.findOne({ where: { resNum } });
     if (!attempt) {
@@ -120,7 +122,8 @@ module.exports = createCoreController('api::gateway-payment-attempt.gateway-paym
       return;
     }
     const status = normalizeAttemptStatus(attempt);
-    if (claim.count === 1) {
+    if (claim.count === 1 && CLAIMABLE_TOKEN_STATUSES.includes(status) && !attempt.refNum &&
+        sameLease(attempt.recoveryLeaseUntilUtc, leaseUntil) && Date.parse(leaseUntil) > Date.now()) {
       ctx.body = {
         claimed: true,
         leaseUntil,
@@ -130,7 +133,8 @@ module.exports = createCoreController('api::gateway-payment-attempt.gateway-paym
       };
       return;
     }
-    const reason = POST_TOKEN_STATUSES.includes(status) ? 'already_in_progress' : 'in_flight';
+    const inFlight = !POST_TOKEN_STATUSES.includes(status) && Date.parse(attempt.recoveryLeaseUntilUtc) > nowMs;
+    const reason = inFlight ? 'in_flight' : 'already_in_progress';
     ctx.body = { claimed: false, reason, status, attempt };
   },
   async completeTokenIssue(ctx) {
@@ -168,7 +172,7 @@ module.exports = createCoreController('api::gateway-payment-attempt.gateway-paym
         }
         const updated = await attempts.update({
           where: { id: locked.id },
-          data: { status: 'token_issued', recoveryLeaseUntilUtc: null, lastAttemptAtUtc: nowIso },
+          data: { status: 'token_issued', recoveryLeaseUntilUtc: null, lastAttemptAtUtc: nowIso, lastError: null },
         });
         return { updated: true, status: normalizeAttemptStatus(updated) || 'token_issued', attempt: updated };
       };
@@ -205,7 +209,7 @@ module.exports = createCoreController('api::gateway-payment-attempt.gateway-paym
     const updatedMany = await attempts.updateMany({
       where: {
         resNum,
-        status: { $in: FAILABLE_TOKEN_STATUSES },
+        status: 'created',
         refNum: null,
         $and: [{ recoveryLeaseUntilUtc: leaseUntil }, { recoveryLeaseUntilUtc: { $gt: nowIso } }],
       },

@@ -49,6 +49,7 @@ function matchesWhere(row, where) {
     }
     const val = row[key];
     if (cond && typeof cond === 'object' && !Array.isArray(cond)) {
+      if ('$ne' in cond && val === cond.$ne) return false;
       if ('$in' in cond && !cond.$in.includes(val)) return false;
       if ('$gt' in cond && (val == null || Date.parse(val) <= Date.parse(cond.$gt))) return false;
       if ('$lt' in cond) {
@@ -135,15 +136,55 @@ describe('HOTFIX-GATEWAY-FIX-2 (H01): atomic token-claim & token-result', () => 
     }
   });
 
-  test('token-claim marks hadIssuedToken=true when reclaiming an expired token_issued attempt', async () => {
+  test('expired token issue cannot be reclaimed', async () => {
     const { strapi } = createStrapiMock([
       { id: 1, resNum: 'RES-TOK', status: 'token_issued', recoveryLeaseUntilUtc: '2020-01-01T00:00:00.000Z' },
     ]);
     const ctrl = controllerFactory({ strapi });
     const ctx = createCtx({ resNum: 'RES-TOK' });
     await ctrl.claimTokenIssue(ctx);
-    expect(ctx.body.claimed).toBe(true);
-    expect(ctx.body.hadIssuedToken).toBe(true);
+    expect(ctx.body.claimed).toBe(false);
+  });
+
+  test.each(['created', 'token_issued'])('lost SEP response blocks another claim for %s but permits a receipt and a fresh payment', async status => {
+    const { strapi, rows } = createStrapiMock([
+      { id: 1, resNum: 'OLD', status },
+      { id: 2, resNum: 'NEW', status: 'created' },
+    ]);
+    const ctrl = controllerFactory({ strapi });
+    const first = createCtx({ resNum: 'OLD' });
+    await ctrl.claimTokenIssue(first);
+    expect(first.body.claimed).toBe(true);
+    const leaseUntil = first.body.leaseUntil;
+    await ctrl.completeTokenIssue(createCtx({ resNum: 'OLD', leaseUntil, result: 'release' }));
+    expect(rows[0].recoveryLeaseUntilUtc).toBeNull();
+    const retry = createCtx({ resNum: 'OLD' });
+    await ctrl.claimTokenIssue(retry);
+    expect(retry.body.claimed).toBe(false);
+    const stale = createCtx({ resNum: 'OLD', leaseUntil, result: 'pending_sync' });
+    await ctrl.completeTokenIssue(stale);
+    expect(stale.status).toBe(409);
+    const fresh = createCtx({ resNum: 'NEW' });
+    await ctrl.claimTokenIssue(fresh);
+    expect(fresh.body.claimed).toBe(true);
+    const callback = createCtx({ resNum: 'OLD', refNum: 'BANK' });
+    await ctrl.claim(callback);
+    expect(callback.body.claimed).toBe(true);
+    expect(rows[0].status).toBe('verifying');
+  });
+
+  test('a crashed issuer cannot retry after lease expiry even when another worker clears the lease', async () => {
+    const { strapi, rows } = createStrapiMock([{ id: 1, resNum: 'CRASH', status: 'created' }]);
+    const ctrl = controllerFactory({ strapi });
+    const first = createCtx({ resNum: 'CRASH' });
+    await ctrl.claimTokenIssue(first);
+    expect(first.body.claimed).toBe(true);
+    for (const lease of ['2020-01-01T00:00:00.000Z', null]) {
+      rows[0].recoveryLeaseUntilUtc = lease;
+      const retry = createCtx({ resNum: 'CRASH' });
+      await ctrl.claimTokenIssue(retry);
+      expect(retry.body.claimed).toBe(false);
+    }
   });
 
   test('token-claim returns 404 when attempt does not exist', async () => {
