@@ -6,11 +6,19 @@ const byeMoneyPurchaseService = require('../../../services/byeMoneyPurchaseServi
  * ByeMoney <-> TarhElahi Integration Controller (v1)
  * Strict service-to-service read and webhook endpoints for ByeMoney.
  */
+const COUPON_ERROR_REASONS = new Set(['COUPON_EXHAUSTED', 'COUPON_INVALID', 'COUPON_USAGE_LIMIT', 'COUPON_MAX_USAGE']);
+const STOCK_LINE_REASONS = new Set(['OUT_OF_STOCK', 'INSUFFICIENT_STOCK', 'SALE_STOPPED']);
+
 function cartErrorBody(error) {
   const { SHIPPING_CONFLICT_REASONS } = require('../../../services/cartShipping');
-  const reason = error.code === 'CART_CONFLICT' && SHIPPING_CONFLICT_REASONS.includes(error.reason)
-    ? error.reason
-    : null;
+  let reason = null;
+  if (error.code === 'CART_CONFLICT' && SHIPPING_CONFLICT_REASONS.includes(error.reason)) {
+    reason = error.reason;
+  } else if (error.code === 'CART_INVALID' && COUPON_ERROR_REASONS.has(error.reason)) {
+    reason = error.reason;
+  } else if (error.code === 'CART_UNAVAILABLE' && STOCK_LINE_REASONS.has(error.lineError?.reason)) {
+    reason = error.lineError.reason;
+  }
   return {
     code: error.code || 'CART_INVALID',
     error: error.message,

@@ -9,10 +9,11 @@ const shipping = require('./cartShipping');
 const shippingOrigins = require('./shippingOrigins');
 const fullAddressRule = require('./fullAddressRule');
 
-function invalid(message) {
+function invalid(message, reason = null) {
   const error = new Error(message);
   error.status = 400;
   error.code = 'CART_INVALID';
+  if (reason) error.reason = reason;
   throw error;
 }
 
@@ -425,6 +426,7 @@ async function validateCouponOnce(strapi, rawCode, couponItems, subtotalAfterCat
       couponCode: normalizedCode,
       couponDiscountInNoor: 0,
       discountsByIndex: new Map(),
+      reason: result?.reason || 'COUPON_INVALID',
       message: result?.message || 'کد تخفیف معتبر نیست.',
     };
   }
@@ -631,7 +633,7 @@ async function quoteInContext(strapi, input, items, buyer, address, options = {}
       originalTotalInNoor - itemDiscountInNoor,
     );
     if (!couponResult.valid) {
-      invalid(couponResult.message);
+      invalid(couponResult.message, couponResult.reason || 'COUPON_INVALID');
     }
     couponDiscountInNoor = couponResult.couponDiscountInNoor;
     for (const [idx, amount] of couponResult.discountsByIndex.entries()) {

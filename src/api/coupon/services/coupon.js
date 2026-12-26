@@ -37,6 +37,7 @@ module.exports = createCoreService('api::coupon.coupon', ({ strapi }) => ({
     if (!coupon) {
       return {
         valid: false,
+        reason: 'COUPON_INVALID',
         message: 'کد تخفیف وارد شده یافت نشد یا نامعتبر است.',
       };
     }
@@ -45,6 +46,7 @@ module.exports = createCoreService('api::coupon.coupon', ({ strapi }) => ({
     if (coupon.isActive === false) {
       return {
         valid: false,
+        reason: 'COUPON_INVALID',
         message: 'این کد تخفیف در حال حاضر غیرفعال می‌باشد.',
       };
     }
@@ -55,6 +57,7 @@ module.exports = createCoreService('api::coupon.coupon', ({ strapi }) => ({
     if (coupon.startDate && new Date(coupon.startDate) > now) {
       return {
         valid: false,
+        reason: 'COUPON_INVALID',
         message: 'مهلت استفاده از این کد تخفیف هنوز شروع نشده است.',
       };
     }
@@ -63,6 +66,7 @@ module.exports = createCoreService('api::coupon.coupon', ({ strapi }) => ({
     if (coupon.expiresAt && new Date(coupon.expiresAt) < now) {
       return {
         valid: false,
+        reason: 'COUPON_INVALID',
         message: 'مهلت استفاده از این کد تخفیف به پایان رسیده است (منقضی شده است).',
       };
     }
@@ -75,6 +79,7 @@ module.exports = createCoreService('api::coupon.coupon', ({ strapi }) => ({
     ) {
       return {
         valid: false,
+        reason: 'COUPON_EXHAUSTED',
         message: 'ظرفیت استفاده از این کد تخفیف به پایان رسیده است.',
       };
     }
