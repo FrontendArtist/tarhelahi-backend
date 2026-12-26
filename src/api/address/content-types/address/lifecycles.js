@@ -8,6 +8,18 @@ function has(data, key) {
   return Object.prototype.hasOwnProperty.call(data, key);
 }
 
+function assertRecipientFields(data) {
+  const fields = {
+    recipientName: 'لطفاً نام و نام خانوادگی تحویل‌گیرنده را وارد کنید.',
+    recipientPhone: 'لطفاً شماره تماس گیرنده را وارد کنید.',
+  };
+  for (const [field, message] of Object.entries(fields)) {
+    if (has(data, field) && (typeof data[field] !== 'string' || !data[field].trim())) {
+      throw new errors.ValidationError(message);
+    }
+  }
+}
+
 async function applyCityLink(data) {
   const city = await localities.loadLinkedCity(strapi, data.cityLink);
   if (!city) {
@@ -24,6 +36,7 @@ module.exports = {
     if (!data || typeof data !== 'object') {
       throw new errors.ValidationError(localities.CITY_REQUIRED_MESSAGE);
     }
+    assertRecipientFields(data);
     await applyCityLink(data);
     data.fullAddress = fullAddressRule.assertFullAddress(data.fullAddress);
   },
@@ -32,6 +45,7 @@ module.exports = {
     const data = event?.params?.data;
     if (!data || typeof data !== 'object') return;
 
+    assertRecipientFields(data);
     if (has(data, 'fullAddress')) {
       data.fullAddress = fullAddressRule.assertFullAddress(data.fullAddress);
     }

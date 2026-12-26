@@ -157,6 +157,40 @@ describe('address locality lifecycle', () => {
     expect(data).toEqual({ postalCode: '4444444444', fullAddress: 'فقط خیابان', recipientName: 'رضا' });
   });
 
+  describe.each(['beforeCreate', 'beforeUpdate'])('%s recipient validation', (hook) => {
+    it.each([
+      ['recipientName', 'لطفاً نام و نام خانوادگی تحویل‌گیرنده را وارد کنید.'],
+      ['recipientPhone', 'لطفاً شماره تماس گیرنده را وارد کنید.'],
+    ])('rejects empty, whitespace, null and non-string %s', async (field, message) => {
+      const { strapi } = createStrapi();
+      global.strapi = strapi;
+      for (const value of ['', '  \t\n  ', null, 123]) {
+        const data = {
+          cityLink: 'city-ramsar',
+          fullAddress: 'خیابان ساحلی',
+          recipientName: 'رضا',
+          recipientPhone: '09120000000',
+          [field]: value,
+        };
+        await expect(lifecycles[hook]({ params: { data } })).rejects.toMatchObject({
+          name: 'ValidationError',
+          message,
+        });
+      }
+    });
+  });
+
+  it('accepts a valid partial update of either recipient field without requiring the other', async () => {
+    global.strapi = {
+      db: { query() { throw new Error('city table should not be read'); } },
+    };
+    for (const data of [{ recipientName: 'رضا' }, { recipientPhone: '09120000000' }, { postalCode: '1234567890' }]) {
+      const original = { ...data };
+      await lifecycles.beforeUpdate({ params: { data, where: { id: 7 } } });
+      expect(data).toEqual(original);
+    }
+  });
+
   it('rejects a short street address on create', async () => {
     const { strapi } = createStrapi();
     global.strapi = strapi;
