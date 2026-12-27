@@ -242,7 +242,7 @@ module.exports = {
     }
 
     const isDev = process.env.NODE_ENV !== 'production';
-    if (isDev) {
+    if (isDev || isTestMode) {
       const banner = [
         '====================================================================',
         isTestMode
@@ -258,7 +258,7 @@ module.exports = {
     }
 
     if (isTestMode) {
-      if (isDev) strapi.log.warn(`[OTP] Test mode active - SMS not sent. OTP Code: ${otpCode}`);
+      strapi.log.warn(`[OTP] Test mode active - SMS not sent. OTP Code: ${otpCode}`);
     } else {
       try {
         await smsService.sendOtp(targetPhoneNumber, otpCode);
