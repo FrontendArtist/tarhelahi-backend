@@ -112,6 +112,21 @@ module.exports = require('@strapi/strapi').factories.createCoreController(CASE, 
       const where = {};
       if (['open', 'resolved'].includes(ctx.query?.status)) where.status = ctx.query.status;
       if (ctx.query?.reasonCode) where.reasonCode = ctx.query.reasonCode;
+      const search = String(ctx.query?.search || '').trim().replace(/[۰-۹٠-٩]/g, digit =>
+        String('۰۱۲۳۴۵۶۷۸۹'.includes(digit) ? '۰۱۲۳۴۵۶۷۸۹'.indexOf(digit) : '٠١٢٣٤٥٦٧٨٩'.indexOf(digit)));
+      if (search.length > 50) throw failure(400, 'REVIEW_INVALID_SEARCH');
+      if (search) {
+        const attempts = await strapi.db.query('api::gateway-payment-attempt.gateway-payment-attempt').findMany({
+          where: { $or: [{ refNum: search }, { rrn: search }] },
+          select: ['resNum', 'topUpRequestId'],
+        });
+        where.$or = [
+          { clientReferenceCode: search.toUpperCase() },
+          ...attempts.filter(a => a.resNum && a.topUpRequestId).map(a => ({
+            clientReferenceCode: a.resNum, topUpRequestId: a.topUpRequestId,
+          })),
+        ];
+      }
       const [rows, total] = await Promise.all([
         strapi.db.query(CASE).findMany({ where, orderBy: { openedAtUtc: 'desc' }, offset: (page - 1) * pageSize, limit: pageSize }),
         strapi.db.query(CASE).count({ where }),

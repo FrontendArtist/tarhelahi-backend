@@ -55,6 +55,21 @@ describe('financial review API authorization and translation', () => {
       expect(route.config.auth).not.toBe(false);
     }
   });
+  test('search applies exact local attempt identifiers before case pagination', async () => {
+    const cases = { findMany: jest.fn().mockResolvedValue([]), count: jest.fn().mockResolvedValue(0) };
+    const attempts = { findMany: jest.fn().mockResolvedValue([{ resNum: 'TR-1', topUpRequestId: 'top-1' }]) };
+    const strapi = { db: { query: uid => uid.includes('gateway-payment-attempt') ? attempts : cases } };
+    const ctx = context(); ctx.query = { search: '۰۰۱۲۳', page: 2, pageSize: 10, status: 'open' };
+    await factory({ strapi }).find(ctx);
+    expect(attempts.findMany).toHaveBeenCalledWith({
+      where: { $or: [{ refNum: '00123' }, { rrn: '00123' }] }, select: ['resNum', 'topUpRequestId'],
+    });
+    const where = { status: 'open', $or: [
+      { clientReferenceCode: '00123' }, { clientReferenceCode: 'TR-1', topUpRequestId: 'top-1' },
+    ] };
+    expect(cases.findMany).toHaveBeenCalledWith(expect.objectContaining({ where, offset: 10, limit: 10 }));
+    expect(cases.count).toHaveBeenCalledWith({ where });
+  });
   test('list refreshes closed legacy status from ByeMoney', async () => {
     const stale = { caseId: 'case-1', status: 'resolved', outcomeCode: 'MANUAL_REFUND',
       resolutionTopUpStatus: 'Pending', manualRefundReference: 'refund-1' };
