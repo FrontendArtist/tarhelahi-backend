@@ -7,4 +7,13 @@
 
 const { createCoreRouter } = require('@strapi/strapi').factories;
 
-module.exports = createCoreRouter('api::bank-setting.bank-setting');
+const ADMIN_OR_TOKEN_POLICY = {
+  policies: ['global::is-admin-or-api-token'],
+};
+
+module.exports = createCoreRouter('api::bank-setting.bank-setting', {
+  config: {
+    update: ADMIN_OR_TOKEN_POLICY,
+    delete: ADMIN_OR_TOKEN_POLICY,
+  },
+});

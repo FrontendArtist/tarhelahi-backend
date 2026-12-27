@@ -39,6 +39,10 @@ describe('Production Env Validation & Packaging Exclusions (M11, M12, SEC-06)', 
     expect(() =>
       validateProductionEnv({ ...validEnv, APP_KEYS: 'key1_super_secret_123456,other' })
     ).toThrow(/APP_KEYS/);
+
+    expect(() =>
+      validateProductionEnv({ ...validEnv, ALLOW_TEST_PHONES: 'true' })
+    ).toThrow(/ALLOW_TEST_PHONES/);
   });
 
   test('test-sms.js is removed and .liaraignore excludes dev/test/export paths', () => {

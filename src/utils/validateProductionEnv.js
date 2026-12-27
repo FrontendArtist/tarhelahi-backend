@@ -47,6 +47,10 @@ function validateProductionEnv(env = process.env) {
     );
   }
 
+  if (String(env.ALLOW_TEST_PHONES || '').trim().toLowerCase() === 'true') {
+    throw new Error('ALLOW_TEST_PHONES must not be enabled in production');
+  }
+
   return { ok: true, skipped: false };
 }
 

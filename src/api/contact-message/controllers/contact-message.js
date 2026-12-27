@@ -2,7 +2,49 @@
 
 const { createCoreController } = require('@strapi/strapi').factories;
 
-module.exports = createCoreController('api::contact-message.contact-message', ({ strapi }) => ({
+const CONTACT_MESSAGE_UID = 'api::contact-message.contact-message';
+const ADMIN_ROLE_TYPES = new Set(['admin', 'administrator']);
+
+async function getCallerAccess(ctx, strapi) {
+    const strategyName = ctx?.state?.auth?.strategy?.name;
+    if (strategyName === 'api-token' || strategyName === 'admin') {
+        return { authenticated: true, isPrivileged: true, userId: null };
+    }
+
+    const user = ctx?.state?.user;
+    if (!user?.id) {
+        return { authenticated: false, isPrivileged: false, userId: null };
+    }
+
+    let roleType = String(user?.role?.type || user?.role?.name || (typeof user?.role === 'string' ? user.role : ''))
+        .trim()
+        .toLowerCase();
+
+    if (!roleType && strapi?.db?.query) {
+        const dbUser = await strapi.db.query('plugin::users-permissions.user').findOne({
+            where: { id: user.id },
+            populate: ['role'],
+        });
+        roleType = String(dbUser?.role?.type || dbUser?.role?.name || '').trim().toLowerCase();
+    } else if (!roleType && strapi?.entityService?.findOne) {
+        const userWithRole = await strapi.entityService.findOne('plugin::users-permissions.user', user.id, {
+            populate: ['role'],
+        });
+        roleType = String(userWithRole?.role?.type || userWithRole?.role?.name || '').trim().toLowerCase();
+    }
+
+    return {
+        authenticated: true,
+        isPrivileged: ADMIN_ROLE_TYPES.has(roleType),
+        userId: user.id,
+    };
+}
+
+function isOwner(existing, userId) {
+    return Boolean(existing?.user?.id && userId != null && String(existing.user.id) === String(userId));
+}
+
+module.exports = createCoreController(CONTACT_MESSAGE_UID, ({ strapi }) => ({
 
     /**
      * Override find:
@@ -10,32 +52,27 @@ module.exports = createCoreController('api::contact-message.contact-message', ({
      * - Admins see all messages.
      */
     async find(ctx) {
-        const user = ctx.state.user;
+        const access = await getCallerAccess(ctx, strapi);
 
         // If not logged in, do not return private contact messages to public
-        if (!user) {
+        if (!access.authenticated) {
             return { data: [], meta: { pagination: { page: 1, pageSize: 25, pageCount: 0, total: 0 } } };
         }
 
-        // Detect if the user is an admin by querying user role
-        const userWithRole = await strapi.entityService.findOne('plugin::users-permissions.user', user.id, {
-            populate: ['role'],
-        });
-
-        const roleType = userWithRole?.role?.type;
-        const isAdmin = roleType === 'admin' || roleType === 'administrator';
-
         // Check if explicitly requesting personal messages (scope=my) or if normal user
-        const isMyScope = ctx.query?.scope === 'my' || !isAdmin;
+        const isMyScope = !access.isPrivileged || (ctx.query?.scope === 'my' && access.userId != null);
 
         if (isMyScope) {
-            // Restrict to messages associated with this user
+            const ownerFilter = { user: { id: { $eq: access.userId } } };
+            const existingFilters =
+                ctx.query?.filters && typeof ctx.query.filters === 'object' ? ctx.query.filters : null;
+
             ctx.query = {
                 ...ctx.query,
-                filters: {
-                    ...ctx.query?.filters,
-                    user: { id: { $eq: user.id } },
-                },
+                filters:
+                    existingFilters && Object.keys(existingFilters).length > 0
+                        ? { $and: [existingFilters, ownerFilter] }
+                        : ownerFilter,
             };
         }
 
@@ -45,32 +82,30 @@ module.exports = createCoreController('api::contact-message.contact-message', ({
 
     /**
      * Override findOne:
-     * - Verify ownership before serving details to non-admin users.
+     * - Always verify ownership from DB (independent of client populate query).
      */
     async findOne(ctx) {
-        const user = ctx.state.user;
+        const access = await getCallerAccess(ctx, strapi);
+        if (!access.authenticated) {
+            return ctx.unauthorized('ابتدا وارد حساب کاربری شوید');
+        }
 
-        // If not logged in, let standard findOne handle (returns public permissions check)
-        const { data, meta } = await super.findOne(ctx);
-
-        if (user && data) {
-            const userWithRole = await strapi.entityService.findOne('plugin::users-permissions.user', user.id, {
-                populate: ['role'],
+        if (!access.isPrivileged) {
+            const existing = await strapi.documents(CONTACT_MESSAGE_UID).findOne({
+                documentId: ctx.params.id,
+                populate: ['user'],
             });
 
-            const roleType = userWithRole?.role?.type;
-            const isAdmin = roleType === 'admin' || roleType === 'administrator';
+            if (!existing) {
+                return ctx.notFound('پیام مورد نظر یافت نشد');
+            }
 
-            if (!isAdmin) {
-                // Check if user owns this message
-                const ownerId = data.attributes?.user?.data?.id ?? data.user?.id;
-                if (ownerId && ownerId !== user.id) {
-                    return ctx.forbidden('دسترسی غیرمجاز');
-                }
+            if (!isOwner(existing, access.userId)) {
+                return ctx.forbidden('دسترسی غیرمجاز');
             }
         }
 
-        return { data, meta };
+        return await super.findOne(ctx);
     },
 
     /**
@@ -113,17 +148,10 @@ module.exports = createCoreController('api::contact-message.contact-message', ({
      * - Make sure users can only update replies and status, not sender info or other fields.
      */
     async update(ctx) {
-        const user = ctx.state.user;
-        if (!user) {
+        const access = await getCallerAccess(ctx, strapi);
+        if (!access.authenticated) {
             return ctx.unauthorized('ابتدا وارد حساب کاربری شوید');
         }
-
-        const userWithRole = await strapi.entityService.findOne('plugin::users-permissions.user', user.id, {
-            populate: ['role'],
-        });
-
-        const roleType = userWithRole?.role?.type;
-        const isAdmin = roleType === 'admin' || roleType === 'administrator';
 
         // Safely parse body if it arrives as a string
         if (typeof ctx.request.body === 'string') {
@@ -142,7 +170,7 @@ module.exports = createCoreController('api::contact-message.contact-message', ({
         const { id } = ctx.params;
 
         // Strapi v5: load document using Document Service by documentId (string)
-        const existing = await strapi.documents('api::contact-message.contact-message').findOne({
+        const existing = await strapi.documents(CONTACT_MESSAGE_UID).findOne({
             documentId: id,
             populate: ['user'],
         });
@@ -151,9 +179,8 @@ module.exports = createCoreController('api::contact-message.contact-message', ({
             return ctx.notFound('پیام مورد نظر یافت نشد');
         }
 
-        if (!isAdmin) {
-            const ownerId = existing.user?.id;
-            if (ownerId !== user.id) {
+        if (!access.isPrivileged) {
+            if (!isOwner(existing, access.userId)) {
                 return ctx.forbidden('دسترسی غیرمجاز');
             }
 
@@ -161,11 +188,6 @@ module.exports = createCoreController('api::contact-message.contact-message', ({
             const allowedPayload = {};
             if (ctx.request.body.data.replies !== undefined) {
                 allowedPayload.replies = ctx.request.body.data.replies;
-                const prevCount = Array.isArray(existing.replies) ? existing.replies.length : 0;
-                const nextCount = Array.isArray(ctx.request.body.data.replies) ? ctx.request.body.data.replies.length : 0;
-                if (nextCount > prevCount) {
-                    allowedPayload.isRead = false;
-                }
             }
             if (ctx.request.body.data.status !== undefined) {
                 allowedPayload.status = ctx.request.body.data.status;
@@ -175,5 +197,21 @@ module.exports = createCoreController('api::contact-message.contact-message', ({
 
         const { data, meta } = await super.update(ctx);
         return { data, meta };
+    },
+
+    /**
+     * Override delete:
+     * - Only administrators or API tokens may delete contact messages.
+     */
+    async delete(ctx) {
+        const access = await getCallerAccess(ctx, strapi);
+        if (!access.authenticated) {
+            return ctx.unauthorized('ابتدا وارد حساب کاربری شوید');
+        }
+        if (!access.isPrivileged) {
+            return ctx.forbidden('دسترسی غیرمجاز');
+        }
+
+        return await super.delete(ctx);
     },
 }));

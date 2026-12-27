@@ -153,14 +153,17 @@ module.exports = (plugin) => {
     };
   }
 
-  if (plugin.controllers.auth?.register) {
-    const originalRegister = plugin.controllers.auth.register;
-    plugin.controllers.auth.register = async function (ctx) {
-      const requestBody = ctx.request?.body;
-      if (requestBody && Object.prototype.hasOwnProperty.call(requestBody, 'light')) {
-        return ctx.badRequest('The "light" field on Users-Permissions is deprecated and blocked.');
-      }
-      return originalRegister.call(this, ctx);
+  plugin.controllers.auth = plugin.controllers.auth || {};
+  plugin.controllers.auth.register = async function (ctx) {
+    const requestBody = ctx.request?.body;
+    if (requestBody && Object.prototype.hasOwnProperty.call(requestBody, 'light')) {
+      return ctx.badRequest('The "light" field on Users-Permissions is deprecated and blocked.');
+    }
+    return ctx.forbidden('ثبت‌نام مستقیم از این مسیر غیرفعال است. از مسیر ورود با کد یکبار مصرف استفاده کنید.');
+  };
+  for (const disabledAuthAction of ['callback', 'forgotPassword', 'resetPassword']) {
+    plugin.controllers.auth[disabledAuthAction] = async function (ctx) {
+      return ctx.forbidden('این مسیر احراز هویت غیرفعال است.');
     };
   }
 
