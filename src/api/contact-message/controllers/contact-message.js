@@ -161,6 +161,11 @@ module.exports = createCoreController('api::contact-message.contact-message', ({
             const allowedPayload = {};
             if (ctx.request.body.data.replies !== undefined) {
                 allowedPayload.replies = ctx.request.body.data.replies;
+                const prevCount = Array.isArray(existing.replies) ? existing.replies.length : 0;
+                const nextCount = Array.isArray(ctx.request.body.data.replies) ? ctx.request.body.data.replies.length : 0;
+                if (nextCount > prevCount) {
+                    allowedPayload.isRead = false;
+                }
             }
             if (ctx.request.body.data.status !== undefined) {
                 allowedPayload.status = ctx.request.body.data.status;
