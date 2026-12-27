@@ -79,8 +79,12 @@ describe('securityPermissions - ensureAdminPermissions', () => {
     };
 
     expect(REQUIRED_ADMIN_ACTIONS).toContain('api::order.order.update');
+    expect(REQUIRED_ADMIN_ACTIONS).toContain('api::salek-guide.salek-guide.find');
+    expect(REQUIRED_ADMIN_ACTIONS).toContain('api::salek-guide.salek-guide.update');
+    expect(REQUIRED_ADMIN_ACTIONS).toContain('api::salek-guide.salek-guide.delete');
     const result = await ensureAdminPermissions(strapi);
     expect(result.added).toBe(REQUIRED_ADMIN_ACTIONS.length);
     expect(created).toContainEqual({ action: 'api::order.order.update', role: 3 });
+    expect(created).toContainEqual({ action: 'api::salek-guide.salek-guide.update', role: 3 });
   });
 });

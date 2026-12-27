@@ -39,6 +39,9 @@ const REQUIRED_ADMIN_ACTIONS = [
   'api::product.product.reorder',
   'api::shipping-origin.shipping-origin.find',
   'api::shipping-origin.shipping-origin.findOne',
+  'api::salek-guide.salek-guide.find',
+  'api::salek-guide.salek-guide.update',
+  'api::salek-guide.salek-guide.delete',
 ];
 
 /**
