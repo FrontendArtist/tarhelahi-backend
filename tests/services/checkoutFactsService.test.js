@@ -707,4 +707,30 @@ describe('checkoutFactsService grouping, pricing, coupon reconciliation, and add
     expect(facts.groups).toHaveLength(1);
     expect(facts.totals.netTotalInNoor).toBe(1000);
   });
+
+  test('rejects missing or invalid destinationCityCode when isPreview is false', () => {
+    const buyerWithoutCode = makeBuyer({
+      address: {
+        postalCode: '1234567890',
+        fullAddress: 'تهران خیابان ولیعصر پلاک ۱۲۳ طبقه دوم واحد ۴',
+        recipientName: 'علی رضایی',
+        recipientPhone: '09123456789',
+        cityLink: { documentId: 'c1', name: 'تهران', externalId: null, province: { name: 'تهران' } },
+      },
+    });
+    expect(() =>
+      checkoutFactsService.resolveFactsAddress(
+        buyerWithoutCode,
+        [{ type: 'product', externalId: 'prod-alpha-1', quantity: 1 }],
+        { isPreview: false },
+      ),
+    ).toThrow(expect.objectContaining({ status: 400 }));
+
+    const previewResult = checkoutFactsService.resolveFactsAddress(
+      buyerWithoutCode,
+      [{ type: 'product', externalId: 'prod-alpha-1', quantity: 1 }],
+      { isPreview: true },
+    );
+    expect(previewResult.destinationCityCode).toBeNull();
+  });
 });

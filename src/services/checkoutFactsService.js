@@ -211,9 +211,13 @@ function resolveFactsAddress(buyer, items, { isPreview = false } = {}) {
   }
 
   const address = pricing.addressOf(buyer, items, isPreview);
+  const destinationCityCode = readDestinationCityCode(buyer);
+  if (!isPreview && !destinationCityCode) {
+    pricing.invalid('کد شهر مقصد برای ارسال کالا معتبر نیست.');
+  }
   return {
     ...address,
-    destinationCityCode: readDestinationCityCode(buyer),
+    destinationCityCode,
   };
 }
 
