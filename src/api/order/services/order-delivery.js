@@ -102,7 +102,26 @@ async function resolveTargetCourses(strapiObj, items) {
         chapterIntegrationIdsToConnect.add(String(item.chapterIntegrationId).toLowerCase());
       }
 
-      if (item.courseId) {
+      const itemCourseDocId =
+        typeof item.courseDocumentId === 'string' && item.courseDocumentId.trim()
+          ? item.courseDocumentId.trim()
+          : null;
+
+      if (itemCourseDocId) {
+        const parents = await strapiObj.db.query('api::course.course').findMany({
+          where: { documentId: itemCourseDocId },
+        });
+        const parentCourse =
+          (Array.isArray(parents) &&
+            (parents.find((c) => c?.publishedAt != null || c?.published_at != null) || parents[0])) ||
+          (await strapiObj.db.query('api::course.course').findOne({
+            where: { documentId: itemCourseDocId },
+          }));
+        if (parentCourse) {
+          coursesToCheck.set(parentCourse.id, parentCourse);
+          courseLockKeys.add(String(parentCourse.documentId || parentCourse.id));
+        }
+      } else if (item.courseId) {
         const cId = Number(item.courseId);
         if (cId && !coursesToCheck.has(cId)) {
           const parentCourse = await strapiObj.db.query('api::course.course').findOne({
@@ -114,11 +133,36 @@ async function resolveTargetCourses(strapiObj, items) {
           }
         }
       }
-    } else if (item.courseId || item.slug) {
+    } else if (
+      (typeof item.courseDocumentId === 'string' && item.courseDocumentId.trim()) ||
+      item.courseId ||
+      item.slug
+    ) {
       // Full course purchase
       let targetCourse = null;
 
-      if (item.courseId && (typeof item.courseId === 'number' || /^\d+$/.test(String(item.courseId)))) {
+      const itemCourseDocId =
+        typeof item.courseDocumentId === 'string' && item.courseDocumentId.trim()
+          ? item.courseDocumentId.trim()
+          : null;
+
+      if (itemCourseDocId) {
+        const courses = await strapiObj.db.query('api::course.course').findMany({
+          where: { documentId: itemCourseDocId },
+        });
+        targetCourse =
+          (Array.isArray(courses) &&
+            (courses.find((c) => c?.publishedAt != null || c?.published_at != null) || courses[0])) ||
+          null;
+
+        if (!targetCourse) {
+          targetCourse = await strapiObj.db.query('api::course.course').findOne({
+            where: { documentId: itemCourseDocId },
+          });
+        }
+      }
+
+      if (!targetCourse && item.courseId && (typeof item.courseId === 'number' || /^\d+$/.test(String(item.courseId)))) {
         const courses = await strapiObj.db.query('api::course.course').findMany({
           where: {
             $or: [{ id: Number(item.courseId) }],
@@ -162,7 +206,11 @@ async function resolveTargetCourses(strapiObj, items) {
           'COURSE_NOT_FOUND',
           'دورهٔ هدف برای تحویل سفارش یافت نشد.',
           404,
-          { courseId: item.courseId || null, slug: item.slug || null },
+          {
+            courseDocumentId: itemCourseDocId,
+            courseId: item.courseId || null,
+            slug: item.slug || null,
+          },
         );
       }
     } else {
