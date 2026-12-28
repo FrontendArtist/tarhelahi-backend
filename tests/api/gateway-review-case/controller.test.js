@@ -192,6 +192,64 @@ describe('financial review API authorization and translation', () => {
     await expect(renderDetail({ ...verified, topUpStatus: 'Pending' })).resolves.toMatchObject({ canCloseExceptional: false });
   });
 
+  test('excludeReasonCode فقط با مقدار مجاز اعمال می‌شود و reasonCode صریح مقدم است', async () => {
+    const cases = { findMany: jest.fn().mockResolvedValue([]), count: jest.fn().mockResolvedValue(0) };
+    const strapi = { db: { query: () => cases } };
+    const controller = factory({ strapi });
+
+    const excludedCtx = context();
+    excludedCtx.query = { status: 'open', excludeReasonCode: 'NO_CALLBACK' };
+    await controller.find(excludedCtx);
+    expect(cases.findMany).toHaveBeenLastCalledWith(expect.objectContaining({
+      where: { status: 'open', reasonCode: { $ne: 'NO_CALLBACK' } },
+    }));
+    expect(cases.count).toHaveBeenNthCalledWith(1, {
+      where: { status: 'open', reasonCode: { $ne: 'NO_CALLBACK' } },
+    });
+
+    const invalidCtx = context();
+    invalidCtx.query = { excludeReasonCode: 'UNKNOWN_REASON' };
+    await controller.find(invalidCtx);
+    expect(cases.findMany).toHaveBeenLastCalledWith(expect.objectContaining({ where: {} }));
+
+    const explicitCtx = context();
+    explicitCtx.query = { reasonCode: 'NO_CALLBACK', excludeReasonCode: 'NO_CALLBACK' };
+    await controller.find(explicitCtx);
+    expect(cases.findMany).toHaveBeenLastCalledWith(expect.objectContaining({
+      where: { reasonCode: 'NO_CALLBACK' },
+    }));
+  });
+
+  test('فهرست تعداد پرونده‌های هر تب را با توجه به فیلتر علت و جستجو برمی‌گرداند', async () => {
+    const count = jest.fn()
+      .mockResolvedValueOnce(5) // where
+      .mockResolvedValueOnce(3) // action
+      .mockResolvedValueOnce(12) // resolved
+      .mockResolvedValueOnce(25); // all
+    const strapi = { db: { query: () => ({ findMany: jest.fn().mockResolvedValue([]), count }) } };
+    const ctx = context();
+    ctx.query = { status: 'open', excludeReasonCode: 'NO_CALLBACK' };
+
+    await factory({ strapi }).find(ctx);
+
+    expect(ctx.body.counts).toEqual({ action: 3, resolved: 12, all: 25 });
+    expect(count).toHaveBeenCalledWith({ where: { status: 'open', reasonCode: { $ne: 'NO_CALLBACK' } } });
+    expect(count).toHaveBeenCalledWith({ where: { status: 'resolved' } });
+    expect(count).toHaveBeenCalledWith({ where: {} });
+
+    count.mockReset();
+    count.mockResolvedValueOnce(2).mockResolvedValueOnce(2).mockResolvedValueOnce(4).mockResolvedValueOnce(6);
+    const reasonCtx = context();
+    reasonCtx.query = { status: 'open', reasonCode: 'BANK_CONFLICT' };
+
+    await factory({ strapi }).find(reasonCtx);
+
+    expect(reasonCtx.body.counts).toEqual({ action: 2, resolved: 4, all: 6 });
+    expect(count).toHaveBeenCalledWith({ where: { status: 'open', reasonCode: 'BANK_CONFLICT' } });
+    expect(count).toHaveBeenCalledWith({ where: { status: 'resolved', reasonCode: 'BANK_CONFLICT' } });
+    expect(count).toHaveBeenCalledWith({ where: { reasonCode: 'BANK_CONFLICT' } });
+  });
+
   test('خطای ۴۰۹ یا ۴۲۲ سرویس مالی با همان وضعیت به پنل برمی‌گردد', async () => {
     const row = { caseId: 'case-1', clientReferenceCode: 'TR-1' };
     const strapi = { db: { query: () => ({ findOne: async () => row }) } };
