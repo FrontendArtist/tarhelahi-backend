@@ -5,6 +5,8 @@
  * داده در جدول‌های province/city با فیلد دامنهٔ externalId ذخیره می‌شود؛ کلید در لاگ/پاسخ نمی‌آید.
  */
 
+const byeMoneyGeography = require('./byeMoneyGeographySync');
+
 const DEFAULT_BASE_URL = 'https://api.postex.ir';
 const DEFAULT_TIMEOUT_MS = 60_000;
 const PROVINCE_UID = 'api::province.province';
@@ -134,6 +136,13 @@ function ensureTabrizCity(strapi) {
  * @returns {{ provinces: number, cities: number }}
  */
 async function syncFromPostex(strapi, overrides = {}) {
+  if (byeMoneyGeography.isByeMoneyLocalityAuthority(overrides.env)) {
+    const error = new Error('منبع فعال جغرافیا بای‌مانی است؛ همگام‌سازی مستقیم از پستکس غیرفعال است.');
+    error.status = 409;
+    error.code = 'LOCALITY_POSTEX_DISABLED';
+    throw error;
+  }
+
   const cfg = configFromEnv(overrides);
   if (!cfg.apiKey) {
     throw new Error('کلید دسترسی حامل برای همگام‌سازی شهرها تنظیم نشده است.');
@@ -182,6 +191,9 @@ async function syncFromPostex(strapi, overrides = {}) {
  */
 async function ensureLocalityBootstrap(strapi, overrides = {}) {
   await migrateLegacyPostexIdColumn(strapi);
+  if (byeMoneyGeography.isByeMoneyLocalityAuthority(overrides.env)) {
+    return byeMoneyGeography.ensureLocalityBootstrapFromByeMoney(strapi, overrides);
+  }
   if (isConfigured(overrides)) {
     const provinceCount = await strapi.db.query(PROVINCE_UID).count();
     if (provinceCount === 0) {

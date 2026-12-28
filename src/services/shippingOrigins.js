@@ -9,6 +9,7 @@
  */
 
 const postexLocality = require('./postexLocalitySync');
+const { isByeMoneyLocalityAuthority } = require('./byeMoneyGeographySync');
 const {
   throwShippingConflict,
   MULTIPLE_ORIGINS,
@@ -125,8 +126,21 @@ function resolveCartOrigin(productRecords) {
 }
 
 /** ایجاد مبدأ پیش‌فرض تبریز در صورت نبود (فقط bootstrap). */
-async function ensureDefaultOrigin(strapi) {
-  const city = await postexLocality.ensureTabrizCity(strapi);
+async function ensureDefaultOrigin(strapi, options = {}) {
+  let city;
+  if (isByeMoneyLocalityAuthority(options.env)) {
+    city = await strapi.db.query(postexLocality.CITY_UID).findOne({
+      where: { externalId: postexLocality.TABRIZ_CITY_ID },
+    });
+    if (!city) {
+      strapi?.log?.warn?.(
+        `[ShippingOrigin] Tabriz city (${postexLocality.TABRIZ_CITY_ID}) not found under byemoney locality authority; skipping hardcoded creation.`,
+      );
+      return null;
+    }
+  } else {
+    city = await postexLocality.ensureTabrizCity(strapi);
+  }
   const existing = await strapi.db.query(UID).findOne({
     where: { originId: DEFAULT_ORIGIN_ID },
     populate: { city: true },
