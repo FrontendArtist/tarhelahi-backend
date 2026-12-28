@@ -62,7 +62,21 @@ function strapiFor(record, settings) {
   const consumeCoupon = jest.fn(async () => ({ success: true }));
   const strapi = {
     db: {
-      transaction: async (callback) => callback({ trx: { raw: async () => {} } }),
+      metadata: {
+        get: () => ({ tableName: 'coupons', attributes: { code: { columnName: 'code' } } }),
+      },
+      transaction: async (callback) => callback({
+        trx: Object.assign(
+          () => ({
+            whereRaw: () => ({
+              orderBy: () => ({
+                forUpdate: () => ({ select: async () => [] }),
+              }),
+            }),
+          }),
+          { raw: async () => {} },
+        ),
+      }),
       query(uid) {
         if (uid === 'api::byemoney-cart.byemoney-cart') {
           return {
@@ -88,7 +102,14 @@ function strapiFor(record, settings) {
     documents() {
       return { findOne: async () => record };
     },
-    service: () => ({ consumeCoupon }),
+    service: () => ({
+      consumeCoupon,
+      validateAndCalculate: jest.fn(async () => ({
+        valid: true,
+        discountAmount: 0,
+        itemDiscounts: [],
+      })),
+    }),
   };
   return { strapi, carts, consumeCoupon };
 }
@@ -241,5 +262,179 @@ describe('physical prepare shipping quote outside the lock (S1-02)', () => {
     expect(carts).toHaveLength(1);
     expect(carts[0].snapshot.requestPostexPackaging).toBe(false);
     expect(carts[0].snapshot.packagingAmountInNoor).toBe(12);
+  });
+
+  it('uses fallback outside the lock, logs once, preserves frozen snapshot on retry, and recovers for new cartId', async () => {
+    const record = product();
+    const settings = {
+      costMode: 'postex',
+      packagingMode: 'پستکس',
+      fixedAmountInNoor: '170000',
+      packagingAmountInNoor: '20000',
+      rialPerNoorForShipping: 10000,
+    };
+    const { strapi, carts } = strapiFor(record, settings);
+    strapi.log = { warn: jest.fn(), error: jest.fn(), info: jest.fn() };
+    global.fetch = jest.fn(async () => ({
+      ok: false,
+      status: 503,
+      text: async () => '<html>Down</html>',
+    }));
+
+    const previewed = await service.preview(strapi, input());
+    expect(previewed).toMatchObject({
+      shippingAmountInNoor: 190000,
+      packagingAmountInNoor: 20000,
+      shippingRuleLabel: 'نرخ ثابت جایگزین',
+      requestPostexPackaging: true,
+    });
+    expect(previewed.estimatedCarrierCostIrr).toBeUndefined();
+
+    strapi.log.warn.mockClear();
+    global.fetch.mockClear();
+
+    const first = await service.prepare(strapi, input());
+    expect(first).toMatchObject({
+      shippingAmountInNoor: 190000,
+      packagingAmountInNoor: 20000,
+      estimatedCarrierCostIrr: null,
+      shippingRuleLabel: 'نرخ ثابت جایگزین',
+      requestPostexPackaging: true,
+      priceInNoor: 100 + 190000,
+    });
+    expect(global.fetch).toHaveBeenCalledTimes(1);
+    expect(strapi.log.warn).toHaveBeenCalledTimes(1);
+    expect(stock.reserve).toHaveBeenCalledTimes(1);
+
+    // Service recovers; retrying same cartId keeps frozen fallback snapshot without re-calling Postex or reserving again.
+    global.fetch = jest.fn(async () => ({
+      ok: true,
+      status: 200,
+      text: async () => JSON.stringify({ total_cost: 250000 }),
+    }));
+    const retry = await service.prepare(strapi, input());
+    expect(retry).toBe(first);
+    expect(retry.shippingAmountInNoor).toBe(190000);
+    expect(retry.shippingRuleLabel).toBe('نرخ ثابت جایگزین');
+    expect(retry.requestPostexPackaging).toBe(true);
+    expect(global.fetch).not.toHaveBeenCalled();
+    expect(stock.reserve).toHaveBeenCalledTimes(1);
+    expect(carts).toHaveLength(1);
+
+    // New cartId after recovery queries Postex online automatically.
+    const freshCartId = '22222222-2222-4222-8222-222222222222';
+    const fresh = await service.prepare(strapi, input({ cartId: freshCartId }));
+    expect(fresh).toMatchObject({
+      shippingAmountInNoor: 25,
+      packagingAmountInNoor: 0,
+      estimatedCarrierCostIrr: 250000,
+      shippingRuleLabel: 'برآورد پستکس',
+      requestPostexPackaging: true,
+      priceInNoor: 125,
+    });
+    expect(global.fetch).toHaveBeenCalledTimes(1);
+    expect(settings.costMode).toBe('postex');
+  });
+
+  it('aborts prepare without reserving or consuming coupon when packagingAmountInNoor changes during fallback quote', async () => {
+    const record = product();
+    const settings = {
+      costMode: 'postex',
+      packagingMode: 'پستکس',
+      fixedAmountInNoor: 170000,
+      packagingAmountInNoor: 20000,
+      rialPerNoorForShipping: 10000,
+    };
+    const { strapi, carts, consumeCoupon } = strapiFor(record, settings);
+    strapi.log = { warn: jest.fn(), error: jest.fn(), info: jest.fn() };
+    global.fetch = jest.fn(async () => {
+      settings.packagingAmountInNoor = 25000;
+      return { ok: false, status: 503, text: async () => '' };
+    });
+
+    await expect(service.prepare(strapi, input({ couponCode: 'off' }))).rejects.toMatchObject({
+      status: 409,
+      code: 'CART_CONFLICT',
+      message: SHIPPING_CHANGED,
+    });
+    expect(carts).toHaveLength(0);
+    expect(stock.reserve).not.toHaveBeenCalled();
+    expect(consumeCoupon).not.toHaveBeenCalled();
+    expect(strapi.log.warn).not.toHaveBeenCalled();
+  });
+
+  it('aborts prepare without reserving or consuming coupon when fallback rate is invalid', async () => {
+    const record = product();
+    const { strapi, carts, consumeCoupon } = strapiFor(record, {
+      costMode: 'postex',
+      packagingMode: 'دستی',
+      fixedAmountInNoor: 0,
+      packagingAmountInNoor: 20000,
+      rialPerNoorForShipping: 10000,
+    });
+    global.fetch = jest.fn(async () => ({ ok: false, status: 503, text: async () => '' }));
+
+    await expect(service.prepare(strapi, input({ couponCode: 'off' }))).rejects.toMatchObject({
+      status: 409,
+      code: 'CART_CONFLICT',
+      reason: 'CARRIER_UNAVAILABLE',
+    });
+    expect(carts).toHaveLength(0);
+    expect(stock.reserve).not.toHaveBeenCalled();
+    expect(consumeCoupon).not.toHaveBeenCalled();
+  });
+
+  it('does not call Postex for digital-only carts or free-shipping carts', async () => {
+    const record = product(500);
+    const { strapi } = strapiFor(record, {
+      costMode: 'postex',
+      packagingMode: 'پستکس',
+      fixedAmountInNoor: 170000,
+      packagingAmountInNoor: 20000,
+      freeShippingThresholdInNoor: 300,
+      rialPerNoorForShipping: 10000,
+    });
+    global.fetch = jest.fn(async () => {
+      throw new Error('must not be called');
+    });
+
+    const free = await service.prepare(strapi, input());
+    expect(free).toMatchObject({
+      shippingAmountInNoor: 0,
+      packagingAmountInNoor: 0,
+      shippingRuleLabel: 'ارسال رایگان',
+      requestPostexPackaging: true,
+    });
+    expect(global.fetch).not.toHaveBeenCalled();
+  });
+
+  it('does not call Postex inside the transaction if costMode flips from fixed to postex after shippingGate', async () => {
+    const record = product();
+    const settings = {
+      costMode: 'fixed',
+      fixedAmountInNoor: 40,
+      packagingAmountInNoor: 5,
+      rialPerNoorForShipping: 10000,
+    };
+    const { strapi, carts } = strapiFor(record, settings);
+    const origTransaction = strapi.db.transaction;
+    strapi.db.transaction = async (cb) => {
+      settings.costMode = 'postex';
+      return origTransaction(cb);
+    };
+    global.fetch = jest.fn(async () => ({
+      ok: true,
+      status: 200,
+      text: async () => JSON.stringify({ total_cost: 250000 }),
+    }));
+
+    await expect(service.prepare(strapi, input())).rejects.toMatchObject({
+      status: 409,
+      code: 'CART_CONFLICT',
+      reason: 'CARRIER_UNAVAILABLE',
+    });
+    expect(global.fetch).not.toHaveBeenCalled();
+    expect(carts).toHaveLength(0);
+    expect(stock.reserve).not.toHaveBeenCalled();
   });
 });

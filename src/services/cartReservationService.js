@@ -246,7 +246,16 @@ function buildParcelFacts(row, quotedParcel) {
   };
 }
 
-async function groupAndPrice(strapi, { buyerExternalUserId, items, couponCode, isPreview, quotedTotalIrrByOrigin, batchId, verifiedOriginIds = null }) {
+async function groupAndPrice(strapi, {
+  buyerExternalUserId,
+  items,
+  couponCode,
+  isPreview,
+  postexOutcomeByOrigin,
+  requirePreparedOutcome = false,
+  batchId,
+  verifiedOriginIds = null,
+}) {
   let buyer;
   let address;
   try {
@@ -370,9 +379,10 @@ async function groupAndPrice(strapi, { buyerExternalUserId, items, couponCode, i
         buyer.documentId,
         {
           digitalLabel: null,
-          ...(quotedTotalIrrByOrigin?.has(group.originId)
-            ? { quotedTotalIrr: quotedTotalIrrByOrigin.get(group.originId) }
+          ...(postexOutcomeByOrigin?.has(group.originId)
+            ? { postexOutcome: postexOutcomeByOrigin.get(group.originId) }
             : {}),
+          requirePreparedOutcome: requirePreparedOutcome === true,
         },
       );
     } catch (error) {
@@ -562,7 +572,8 @@ async function preview(strapi, rawInput) {
     items,
     couponCode,
     isPreview: true,
-    quotedTotalIrrByOrigin: new Map(),
+    postexOutcomeByOrigin: new Map(),
+    requirePreparedOutcome: false,
     batchId: null,
     verifiedOriginIds,
   });
@@ -638,19 +649,19 @@ async function prepare(strapi, rawInput) {
     }
   }
 
-  const quotedTotalIrrByOrigin = new Map();
+  const postexOutcomeByOrigin = new Map();
   if (gate.callsPostex) {
     for (const groupGate of gate.quotedGroups) {
-      let totalIrr;
+      let outcome;
       try {
-        totalIrr = Number(await pricing.quoteShippingIrr(strapi, groupGate));
+        outcome = await pricing.quoteShippingOutcome(strapi, groupGate);
       } catch (error) {
         throw mapPricingError(error, reservationSetId, `${ORIGIN_GROUP_PREFIX}${groupGate.originId}`);
       }
-      if (!Number.isSafeInteger(totalIrr) || totalIrr < 0) {
+      if (!shipping.isValidPostexOutcome(outcome)) {
         throw createBatchError(503, 'BATCH_UNAVAILABLE', 'مبلغ برآورد ارسال معتبر نیست.', { batchId: reservationSetId });
       }
-      quotedTotalIrrByOrigin.set(groupGate.originId, totalIrr);
+      postexOutcomeByOrigin.set(groupGate.originId, outcome);
     }
   }
 
@@ -729,7 +740,8 @@ async function prepare(strapi, rawInput) {
       items,
       couponCode,
       isPreview: false,
-      quotedTotalIrrByOrigin,
+      postexOutcomeByOrigin,
+      requirePreparedOutcome: true,
       batchId: reservationSetId,
       verifiedOriginIds,
     });

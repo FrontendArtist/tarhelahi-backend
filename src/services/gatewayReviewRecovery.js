@@ -39,8 +39,10 @@ function eligibleNoCallbackWhere(cutoff) {
 
 async function acquireAttempt(strapi, attempt, now, cutoff) {
   const update = await strapi.db.query(ATTEMPT).updateMany({
-    where: { id: attempt.id, status: 'token_issued', $and: [
+    where: { id: attempt.id, status: attempt.status || 'token_issued',
+      ...(attempt.status === 'created' || attempt.status === 'pending_sync' ? { refNum: null } : {}), $and: [
       eligibleNoCallbackWhere(cutoff),
+      { $or: [{ recoveryLeaseUntilUtc: null }, { recoveryLeaseUntilUtc: { $lt: now } }] },
       { $or: [{ reviewScanLeaseUntilUtc: null }, { reviewScanLeaseUntilUtc: { $lt: now } }] },
     ] },
     data: { reviewScanLeaseUntilUtc: new Date(Date.parse(now) + 60_000).toISOString() },
@@ -58,7 +60,10 @@ async function scanNoCallbackAttempts(strapi, now = new Date()) {
   let lastId = 0;
   while (true) {
     const attempts = await strapi.db.query(ATTEMPT).findMany({
-      where: { status: 'token_issued', ...eligibleNoCallbackWhere(cutoff), id: { $gt: lastId } },
+      where: { ...eligibleNoCallbackWhere(cutoff), id: { $gt: lastId }, $and: [{ $or: [
+        { status: 'token_issued' },
+        { status: { $in: ['created', 'pending_sync'] }, refNum: null },
+      ] }] },
       orderBy: { id: 'asc' }, limit: 200,
     });
     if (!attempts.length) break;
@@ -68,7 +73,7 @@ async function scanNoCallbackAttempts(strapi, now = new Date()) {
       lastId = attempt.id;
       if (!(await acquireAttempt(strapi, attempt, nowIso, cutoff))) continue;
       try {
-        const { created } = await getOrCreateCase(strapi, attempt, 'NO_CALLBACK', {
+        const { created } = await getOrCreateCase(strapi, attempt, attempt.status === 'created' || attempt.status === 'pending_sync' ? 'DELIVERY_UNKNOWN' : 'NO_CALLBACK', {
           thresholdMinutes, timestampSource: attempt.tokenIssuedAtUtc == null ? 'createdAt' : 'tokenIssuedAtUtc',
         });
         if (created) opened += 1;

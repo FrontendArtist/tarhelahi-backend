@@ -122,8 +122,199 @@ describe('postexShippingQuote', () => {
         { toCityCode: 1, ...parcel, parcelValueIrr: 100_000 },
         { apiKey: 'secret', fetchImpl, fromCityId: 573 },
       ),
-    ).rejects.toThrow('city is closed');
+    ).rejects.toMatchObject({
+      message: 'city is closed',
+      code: postexQuote.POSTEX_REQUEST_REJECTED,
+      fallbackEligible: false,
+      httpStatus: 400,
+    });
     expect(fetchImpl).toHaveBeenCalledTimes(1);
+  });
+
+  it('uses 10000ms default timeout for quote and preserves 12000ms for city map', () => {
+    expect(postexQuote.DEFAULT_QUOTE_TIMEOUT_MS).toBe(10_000);
+    expect(postexQuote.DEFAULT_TIMEOUT_MS).toBe(12_000);
+  });
+
+  it.each([
+    [401, '<html>Unauthorized</html>', postexQuote.POSTEX_AUTH_ERROR, true],
+    [403, JSON.stringify({ message: 'Invalid API key' }), postexQuote.POSTEX_AUTH_ERROR, true],
+    [403, JSON.stringify({ message: 'x-api-key expired' }), postexQuote.POSTEX_AUTH_ERROR, true],
+    [403, JSON.stringify({ message: 'کلید دسترسی نامعتبر است' }), postexQuote.POSTEX_AUTH_ERROR, true],
+    [403, JSON.stringify({ message: 'Forbidden' }), postexQuote.POSTEX_FORBIDDEN, false],
+    [403, JSON.stringify({ message: 'destination city is closed' }), postexQuote.POSTEX_FORBIDDEN, false],
+    [429, '<html>Too Many Requests</html>', postexQuote.POSTEX_RATE_LIMITED, true],
+    [500, '', postexQuote.POSTEX_HTTP_5XX, true],
+    [502, '<html>Bad Gateway</html>', postexQuote.POSTEX_HTTP_5XX, true],
+    [503, JSON.stringify({ message: 'service unavailable' }), postexQuote.POSTEX_HTTP_5XX, true],
+    [504, 'Gateway Timeout', postexQuote.POSTEX_HTTP_5XX, true],
+    [400, JSON.stringify({ message: 'invalid parcel' }), postexQuote.POSTEX_REQUEST_REJECTED, false],
+    [404, JSON.stringify({ message: 'not found' }), postexQuote.POSTEX_REQUEST_REJECTED, false],
+    [422, JSON.stringify({ message: 'weight out of range' }), postexQuote.POSTEX_REQUEST_REJECTED, false],
+  ])('classifies HTTP %s before JSON parsing', async (status, body, expectedCode, expectedEligible) => {
+    const fetchImpl = jest.fn(async () => ({
+      ok: false,
+      status,
+      text: async () => body,
+    }));
+
+    await expect(
+      postexQuote.quoteTotalCostIrr(
+        { toCityCode: 1, ...parcel },
+        { apiKey: 'secret', fetchImpl, fromCityId: 573 },
+      ),
+    ).rejects.toMatchObject({
+      code: expectedCode,
+      fallbackEligible: expectedEligible,
+      httpStatus: status,
+    });
+  });
+
+  it('classifies timeout while reading body after headers arrive', async () => {
+    const fetchImpl = jest.fn(async (_url, init) => ({
+      ok: true,
+      status: 200,
+      text: () => new Promise((_resolve, reject) => {
+        init.signal.addEventListener('abort', () => {
+          const err = new Error('body aborted');
+          err.name = 'AbortError';
+          reject(err);
+        }, { once: true });
+      }),
+    }));
+
+    await expect(
+      postexQuote.quoteTotalCostIrr(
+        { toCityCode: 1, ...parcel },
+        { apiKey: 'secret', fetchImpl, fromCityId: 573, timeoutMs: 25 },
+      ),
+    ).rejects.toMatchObject({
+      code: postexQuote.POSTEX_TIMEOUT,
+      fallbackEligible: true,
+    });
+  });
+
+  it('classifies timeout even when a slow body ignores AbortSignal', async () => {
+    const fetchImpl = jest.fn(async () => ({
+      ok: true,
+      status: 200,
+      text: () => new Promise(() => {}),
+    }));
+
+    await expect(
+      postexQuote.quoteTotalCostIrr(
+        { toCityCode: 1, ...parcel },
+        { apiKey: 'secret', fetchImpl, fromCityId: 573, timeoutMs: 25 },
+      ),
+    ).rejects.toMatchObject({
+      code: postexQuote.POSTEX_TIMEOUT,
+      fallbackEligible: true,
+    });
+  });
+
+  it.each([
+    ['ECONNREFUSED', Object.assign(new Error('connect ECONNREFUSED'), { code: 'ECONNREFUSED' }), 'ECONNREFUSED'],
+    ['ENOTFOUND', Object.assign(new TypeError('fetch failed'), { cause: { code: 'ENOTFOUND' } }), 'ENOTFOUND'],
+    ['ECONNRESET', Object.assign(new Error('socket hang up'), { code: 'ECONNRESET' }), 'ECONNRESET'],
+    ['fetch failed', new TypeError('fetch failed'), null],
+  ])('classifies network error %s as fallback-eligible', async (_label, thrown, expectedNetCode) => {
+    const fetchImpl = jest.fn(async () => {
+      throw thrown;
+    });
+
+    await expect(
+      postexQuote.quoteTotalCostIrr(
+        { toCityCode: 1, ...parcel },
+        { apiKey: 'secret', fetchImpl, fromCityId: 573 },
+      ),
+    ).rejects.toMatchObject({
+      code: postexQuote.POSTEX_NETWORK_ERROR,
+      fallbackEligible: true,
+      networkCode: expectedNetCode,
+    });
+  });
+
+  it('does not classify generic programming errors as network fallback', async () => {
+    const fetchImpl = jest.fn(async () => {
+      throw new ReferenceError('unexpected bug');
+    });
+
+    await expect(
+      postexQuote.quoteTotalCostIrr(
+        { toCityCode: 1, ...parcel },
+        { apiKey: 'secret', fetchImpl, fromCityId: 573 },
+      ),
+    ).rejects.toBeInstanceOf(ReferenceError);
+  });
+
+  it.each([
+    ['empty body', ''],
+    ['invalid json', '{broken'],
+    ['array json', '[]'],
+    ['null json', 'null'],
+    ['missing total_cost', JSON.stringify({})],
+    ['null total_cost', JSON.stringify({ total_cost: null })],
+    ['empty total_cost', JSON.stringify({ total_cost: '' })],
+    ['whitespace total_cost', JSON.stringify({ total_cost: '   ' })],
+    ['boolean true total_cost', JSON.stringify({ total_cost: true })],
+    ['boolean false total_cost', JSON.stringify({ total_cost: false })],
+    ['decimal total_cost', JSON.stringify({ total_cost: 123.45 })],
+    ['negative total_cost', JSON.stringify({ total_cost: -100 })],
+  ])('rejects invalid 2xx response (%s) as POSTEX_INVALID_RESPONSE', async (_label, body) => {
+    const fetchImpl = jest.fn(async () => ({
+      ok: true,
+      status: 200,
+      text: async () => body,
+    }));
+
+    await expect(
+      postexQuote.quoteTotalCostIrr(
+        { toCityCode: 1, ...parcel },
+        { apiKey: 'secret', fetchImpl, fromCityId: 573 },
+      ),
+    ).rejects.toMatchObject({
+      code: postexQuote.POSTEX_INVALID_RESPONSE,
+      fallbackEligible: true,
+      httpStatus: 200,
+    });
+  });
+
+  it.each([
+    ['is_success false', { is_success: false, message: 'city not covered' }],
+    ['success false', { success: false, message: 'parcel rejected' }],
+    ['non-empty errors', { errors: { 'parcels[0]': ['invalid weight'] } }],
+    ['non-empty invalid_fields', { invalid_fields: ['to_city_code'] }],
+  ])('treats explicit business rejection in 2xx (%s) as non-fallback', async (_label, payload) => {
+    const fetchImpl = jest.fn(async () => ({
+      ok: true,
+      status: 200,
+      text: async () => JSON.stringify(payload),
+    }));
+
+    await expect(
+      postexQuote.quoteTotalCostIrr(
+        { toCityCode: 1, ...parcel },
+        { apiKey: 'secret', fetchImpl, fromCityId: 573 },
+      ),
+    ).rejects.toMatchObject({
+      code: postexQuote.POSTEX_REQUEST_REJECTED,
+      fallbackEligible: false,
+      httpStatus: 200,
+    });
+  });
+
+  it('accepts numeric string total_cost and ignores empty errors field', async () => {
+    const fetchImpl = jest.fn(async () => ({
+      ok: true,
+      status: 200,
+      text: async () => JSON.stringify({ total_cost: '250000', errors: [] }),
+    }));
+
+    const total = await postexQuote.quoteTotalCostIrr(
+      { toCityCode: 1, ...parcel },
+      { apiKey: 'secret', fetchImpl, fromCityId: 573 },
+    );
+    expect(total).toBe(250_000);
   });
 });
 

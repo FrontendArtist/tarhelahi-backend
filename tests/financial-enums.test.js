@@ -9,7 +9,7 @@ const financialEnums = require('../src/services/financialEnums');
 const { asyncLocalStorage } = require('../src/utils/uploadPath');
 const orderLifecycles = require('../src/api/order/content-types/order/lifecycles');
 const attemptLifecycles = require('../src/api/gateway-payment-attempt/content-types/gateway-payment-attempt/lifecycles');
-const excelExport = require('../src/api/order/services/excel-export');
+const revenueStats = require('../src/api/order/services/revenue-stats');
 const physicalStockMiddleware = require('../src/services/physicalStockMiddleware');
 
 const SCHEMA_PATHS = {
@@ -211,6 +211,42 @@ test('registerDbLifecycles translates all hooks to Persian and mutates afterFind
   assert.equal(cmResult.orderStatus, 'ارسال شده');
 });
 
+test('documentMiddleware preserves Persian labels for nested reads during write actions and translates outer result', async () => {
+  const mw = financialEnums.documentMiddleware();
+  let registeredSub = null;
+  financialEnums.registerDbLifecycles({
+    db: { lifecycles: { subscribe(sub) { registeredSub = sub; return () => {}; } } },
+  });
+
+  const internalLoaded = { id: 1, orderStatus: 'در انتظار', paymentMethod: 'آنلاین', paymentStatus: 'در انتظار پرداخت' };
+  const nestedDocResult = { id: 1, orderStatus: 'پرداخت شده', paymentMethod: 'آنلاین', paymentStatus: 'پرداخت شده' };
+
+  const outerCtx = {
+    uid: 'api::order.order',
+    action: 'update',
+    params: { data: { orderStatus: 'paid', paymentStatus: 'paid' } },
+  };
+  const outerRes = await mw(outerCtx, async () => {
+    // Simulated Strapi internal db.query.findOne inside update
+    registeredSub.afterFindOne({ model: { uid: 'api::order.order' }, result: internalLoaded });
+    assert.equal(internalLoaded.orderStatus, 'در انتظار');
+    assert.equal(internalLoaded.paymentMethod, 'آنلاین');
+    assert.equal(internalLoaded.paymentStatus, 'در انتظار پرداخت');
+
+    // Simulated nested documentService.findOne / publish inside update
+    const innerRes = await mw({ uid: 'api::order.order', action: 'findOne', params: {} }, async () => nestedDocResult);
+    assert.equal(innerRes.orderStatus, 'پرداخت شده');
+    assert.equal(innerRes.paymentMethod, 'آنلاین');
+    assert.equal(innerRes.paymentStatus, 'پرداخت شده');
+    return innerRes;
+  });
+
+  // Outermost REST/API caller still receives English codes
+  assert.equal(outerRes.orderStatus, 'paid');
+  assert.equal(outerRes.paymentMethod, 'online');
+  assert.equal(outerRes.paymentStatus, 'paid');
+});
+
 test('migrateFinancialEnums updates legacy English values using metadata and skips missing tables', async () => {
   const updates = [];
   const fakeKnex = (tableName) => ({
@@ -266,9 +302,9 @@ test('migrateFinancialEnums updates legacy English values using metadata and ski
   assert.equal(logs.length, 1);
 });
 
-test('order lifecycles, gateway-payment-attempt lifecycles, excel-export, and physicalStockMiddleware work with Persian enums', async () => {
-  // 1. excel-export calculateRevenueMetrics with Persian statuses
-  const stats = excelExport.calculateRevenueMetrics([
+test('order lifecycles, gateway-payment-attempt lifecycles, revenue-stats, and physicalStockMiddleware work with Persian enums', async () => {
+  // 1. revenue-stats calculateRevenueMetrics with Persian statuses
+  const stats = revenueStats.calculateRevenueMetrics([
     {
       id: 1,
       orderStatus: 'پرداخت شده',
@@ -305,6 +341,7 @@ test('order lifecycles, gateway-payment-attempt lifecycles, excel-export, and ph
 
   // 3. order lifecycles syncUserPurchases with Persian orderStatus
   let connectedUserId = null;
+  const course = { id: 10, documentId: 'course-doc-10', title: 'Course 10', slug: 'course-10', chapters: [] };
   global.strapi = {
     documents: () => ({
       findOne: async () => ({
@@ -318,8 +355,13 @@ test('order lifecycles, gateway-payment-attempt lifecycles, excel-export, and ph
     }),
     db: {
       query: (uid) => ({
-        findOne: async () => (uid === 'plugin::users-permissions.user' ? { id: 77, phoneNumber: '' } : null),
-        findMany: async () => [{ id: 10, title: 'Course 10', slug: 'course-10', chapters: [] }],
+        findOne: async ({ where }) => {
+          if (uid === 'plugin::users-permissions.user' && where.id === 77) return { id: 77, phoneNumber: '' };
+          if (uid === 'api::course.course' && where.id === course.id) return course;
+          return null;
+        },
+        findMany: async ({ where }) => uid === 'api::course.course' &&
+          (where?.documentId === course.documentId || where?.id?.$in?.includes(course.id)) ? [course] : [],
         update: async ({ data }) => {
           connectedUserId = data?.users_permissions_users?.connect?.[0] ?? connectedUserId;
         },

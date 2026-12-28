@@ -5,17 +5,34 @@
  */
 
 const { createCoreController } = require('@strapi/strapi').factories;
-const excelService = require('../services/excel-export');
+const revenueStatsService = require('../services/revenue-stats');
 const { cancelAfterCartRemoval } = require('../services/abandoned-order');
 const { toCode } = require('../../../services/financialEnums');
+const { syncUserPurchases } = require('../services/order-delivery');
 
 const canManageOrders = ctx => ctx.state?.auth?.strategy?.name === 'api-token' ||
   ctx.state?.user?.role?.type === 'administrator';
+
+const KNOWN_DELIVERY_ERROR_CODES = new Set([
+  'COURSE_NOT_FOUND',
+  'INVALID_COURSE_ITEM',
+  'ORDER_USER_NOT_FOUND',
+]);
 
 async function stockResponse(ctx, action) {
   try {
     return await action();
   } catch (error) {
+    if (error?.isCourseAccessDeliveryError || error?.deliveryCode) {
+      const hasKnownCode = KNOWN_DELIVERY_ERROR_CODES.has(error?.deliveryCode);
+      ctx.status = error.status || 500;
+      return {
+        code: hasKnownCode ? error.deliveryCode : 'COURSE_ACCESS_DELIVERY_FAILED',
+        error: hasKnownCode
+          ? error.message
+          : 'ثبت دسترسی دوره با خطا مواجه شد و تغییر سفارش بازگردانده شد.',
+      };
+    }
     if (!error.status || !error.code?.startsWith('CART_')) {
       throw error;
     }
@@ -65,6 +82,67 @@ module.exports = createCoreController('api::order.order', ({ strapi }) => ({
   async update(ctx) {
     if (!canManageOrders(ctx)) return ctx.forbidden('تغییر مستقیم سفارش برای کاربر مجاز نیست.');
     return stockResponse(ctx, () => super.update(ctx));
+  },
+
+  /**
+   * Safely re-run course/chapter delivery for an already-paid legacy order
+   * without touching payment status, coupons, inventory reservations, or financial records.
+   * POST /api/orders/:id/recover-delivery
+   */
+  async recoverDelivery(ctx) {
+    if (!canManageOrders(ctx)) {
+      return ctx.forbidden('بازیابی تحویل سفارش فقط برای ادمین یا سرویس سایت مجاز است.');
+    }
+
+    const orderIdentifier = ctx.params?.id;
+    if (!orderIdentifier) {
+      ctx.status = 400;
+      return {
+        success: false,
+        code: 'INVALID_ORDER_ID',
+        error: 'شناسهٔ سفارش الزامی است.',
+      };
+    }
+
+    try {
+      const outcome = await syncUserPurchases(orderIdentifier);
+      if (!outcome?.found) {
+        ctx.status = 404;
+        return {
+          success: false,
+          code: 'ORDER_NOT_FOUND',
+          error: 'سفارش مورد نظر یافت نشد.',
+        };
+      }
+      if (!outcome.isPaid) {
+        ctx.status = 409;
+        return {
+          success: false,
+          code: 'ORDER_NOT_PAID',
+          error: 'بازیابی تحویل فقط برای سفارش‌های پرداخت‌شده مجاز است.',
+        };
+      }
+
+      return ctx.send({
+        success: true,
+        orderId: outcome.orderId,
+        documentId: outcome.documentId,
+        deliveryStatus: 'delivered',
+        coursesConnected: outcome.coursesConnected,
+        chaptersMerged: outcome.chaptersMerged,
+      });
+    } catch (error) {
+      strapi.log.error('[recoverDelivery] Error:', error);
+      const hasKnownCode = KNOWN_DELIVERY_ERROR_CODES.has(error?.deliveryCode);
+      ctx.status = error?.status || 500;
+      return {
+        success: false,
+        code: hasKnownCode ? error.deliveryCode : 'COURSE_ACCESS_DELIVERY_FAILED',
+        error: hasKnownCode
+          ? error.message
+          : 'بازیابی دسترسی دوره با خطا مواجه شد.',
+      };
+    }
   },
   /**
    * Create an order with validation:
@@ -135,17 +213,41 @@ module.exports = createCoreController('api::order.order', ({ strapi }) => ({
 
     try {
       const originalQuery = { ...ctx.query };
-      delete ctx.query.pagination;
-      delete ctx.query.statusPriority;
+      const limit = Math.min(
+        100,
+        Math.max(
+          1,
+          parseInt(
+            originalQuery.pagination?.limit ??
+              originalQuery.limit ??
+              originalQuery.pagination?.pageSize ??
+              '20',
+            10
+          ) || 20
+        )
+      );
+      let start = 0;
+      if (originalQuery.pagination?.start !== undefined || originalQuery.start !== undefined) {
+        start = Math.max(0, parseInt(originalQuery.pagination?.start ?? originalQuery.start ?? '0', 10) || 0);
+      } else if (originalQuery.pagination?.page !== undefined) {
+        const page = Math.max(1, parseInt(originalQuery.pagination.page, 10) || 1);
+        start = (page - 1) * limit;
+      }
 
-      // در Strapi 5 نباید همزمان از limit (آفست) و pageSize (صفحه‌ای) استفاده شود.
-      // بنابراین فقط از یک نوع (سقف limit: 1000) برای واکشی کل سفارش‌ها استفاده می‌کنیم:
-      ctx.query.pagination = { limit: 1000 };
+      // فاز ۱: دریافت سبک فقط فیلدهای لازم برای مرتب‌سازی اولویت‌دار (جلوگیری از بارگذاری populate سنگین روی ۱۰۰۰ سفارش)
+      ctx.query = {
+        ...(originalQuery.filters ? { filters: originalQuery.filters } : {}),
+        ...(originalQuery.status ? { status: originalQuery.status } : {}),
+        ...(originalQuery.locale ? { locale: originalQuery.locale } : {}),
+        fields: ['orderStatus', 'paymentStatus', 'paymentMethod', 'receiptImageUrl', 'createdAt'],
+        populate: { receiptImage: { fields: ['id'] } },
+        pagination: { limit: 1000 },
+      };
 
-      const response = await super.find(ctx);
-      let allItems = response?.data || [];
+      const stubResponse = await super.find(ctx);
+      const allStubs = [...(stubResponse?.data || [])];
 
-      allItems.sort((a, b) => {
+      allStubs.sort((a, b) => {
         const rankA = getStatusRank(a);
         const rankB = getStatusRank(b);
         if (rankA !== rankB) {
@@ -156,23 +258,52 @@ module.exports = createCoreController('api::order.order', ({ strapi }) => ({
         return dateB - dateA;
       });
 
-      const start = parseInt(originalQuery.pagination?.start ?? originalQuery.start ?? '0', 10) || 0;
-      const limit = parseInt(originalQuery.pagination?.limit ?? originalQuery.limit ?? '20', 10) || 20;
+      const pageStubs = allStubs.slice(start, start + limit);
+      const paginationMeta = {
+        start,
+        limit,
+        total: allStubs.length,
+        page: Math.floor(start / limit) + 1,
+        pageSize: limit,
+        pageCount: Math.ceil(allStubs.length / limit) || 1,
+      };
 
-      const paginatedData = allItems.slice(start, start + limit);
+      if (pageStubs.length === 0) {
+        return {
+          data: [],
+          meta: { pagination: paginationMeta },
+        };
+      }
+
+      const pageDocIds = pageStubs.map((item) => item?.documentId).filter(Boolean);
+      if (pageDocIds.length === pageStubs.length) {
+        // فاز ۲: واکشی کامل (populate) فقط برای سفارش‌های همان صفحه
+        const idFilter = { documentId: { $in: pageDocIds } };
+        const nextQuery = {
+          ...originalQuery,
+          filters: originalQuery.filters ? { $and: [originalQuery.filters, idFilter] } : idFilter,
+          pagination: { limit: pageDocIds.length },
+        };
+        delete nextQuery.statusPriority;
+        delete nextQuery.start;
+        delete nextQuery.limit;
+        ctx.query = nextQuery;
+
+        const pageResponse = await super.find(ctx);
+        const rankByDocId = new Map(pageDocIds.map((id, idx) => [id, idx]));
+        const orderedPageData = [...(pageResponse?.data || [])].sort(
+          (a, b) => (rankByDocId.get(a?.documentId) ?? 0) - (rankByDocId.get(b?.documentId) ?? 0)
+        );
+
+        return {
+          data: orderedPageData,
+          meta: { pagination: paginationMeta },
+        };
+      }
 
       return {
-        data: paginatedData,
-        meta: {
-          pagination: {
-            start,
-            limit,
-            total: allItems.length,
-            page: Math.floor(start / limit) + 1,
-            pageSize: limit,
-            pageCount: Math.ceil(allItems.length / limit) || 1,
-          },
-        },
+        data: pageStubs,
+        meta: { pagination: paginationMeta },
       };
     } catch (err) {
       console.error('[OrderController find Error]:', err);
@@ -193,28 +324,6 @@ module.exports = createCoreController('api::order.order', ({ strapi }) => ({
   },
 
   /**
-   * Export all orders and revenue report as a downloadable Excel file (.xlsx)
-   * GET /api/orders/export-excel
-   */
-  async exportExcel(ctx) {
-    if (!canManageOrders(ctx)) return ctx.forbidden('دسترسی به خروجی اکسل سفارش‌ها فقط برای ادمین مجاز است.');
-    try {
-      const { buffer } = await excelService.generateExcelBuffer();
-
-      const fileName = `tarhelahi_orders_revenue_${new Date().toISOString().split('T')[0]}.xlsx`;
-
-      ctx.set('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
-      ctx.set('Content-Disposition', `attachment; filename="${fileName}"`);
-      ctx.set('Cache-Control', 'no-store, private');
-      ctx.set('X-Content-Type-Options', 'nosniff');
-      ctx.body = buffer;
-    } catch (err) {
-      strapi.log.error('[exportExcel] Error:', err);
-      ctx.throw(500, 'خطا در تولید فایل اکسل سفارش‌ها');
-    }
-  },
-
-  /**
    * Get real-time revenue and sales statistics (daily, weekly, monthly, Persian month, and KPI metrics)
    * GET /api/orders/revenue-stats
    */
@@ -222,34 +331,26 @@ module.exports = createCoreController('api::order.order', ({ strapi }) => ({
     if (!canManageOrders(ctx)) return ctx.forbidden('دسترسی به آمار درآمد سفارش‌ها فقط برای ادمین مجاز است.');
     try {
       const orders = await strapi.db.query('api::order.order').findMany({
-        populate: ['user', 'items'],
+        select: [
+          'id',
+          'totalPrice',
+          'currency',
+          'paymentStatus',
+          'orderStatus',
+          'paymentMethod',
+          'isFree',
+          'createdAt',
+          'updatedAt',
+        ],
+        populate: ['items'],
         orderBy: { id: 'desc' },
       });
 
-      const stats = excelService.calculateRevenueMetrics(orders || []);
+      const stats = revenueStatsService.calculateRevenueMetrics(orders || []);
       return ctx.send(stats);
     } catch (err) {
       strapi.log.error('[revenueStats] Error:', err);
       ctx.throw(500, 'خطا در محاسبه آمار درآمد');
-    }
-  },
-
-  /**
-   * Manually trigger Excel file regeneration on disk (storage/exports/orders_revenue_report.xlsx)
-   * POST /api/orders/sync-excel
-   */
-  async syncExcel(ctx) {
-    if (!canManageOrders(ctx)) return ctx.forbidden('دسترسی به همگام‌سازی فایل اکسل سفارش‌ها فقط برای ادمین مجاز است.');
-    try {
-      const result = await excelService.generateAndSaveExcelReport();
-      const { filePath: _hiddenPath, ...safeResult } = result;
-      return ctx.send({
-        message: 'فایل اکسل سفارش‌ها و گزارش درآمد با موفقیت بر روی سرور بروزرسانی شد',
-        ...safeResult,
-      });
-    } catch (err) {
-      strapi.log.error('[syncExcel] Error:', err);
-      ctx.throw(500, 'خطا در ذخیره فایل اکسل');
     }
   },
 

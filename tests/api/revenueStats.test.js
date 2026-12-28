@@ -1,8 +1,8 @@
 'use strict';
 
-const excelExportService = require('../../src/api/order/services/excel-export');
+const revenueStatsService = require('../../src/api/order/services/revenue-stats');
 
-describe('Order Financial Metrics & Excel Separation (Noor vs Legacy Toman)', () => {
+describe('Order Financial Metrics Separation (Noor vs Legacy Toman)', () => {
   it('should separate Noor and Legacy Toman orders without summing them together', () => {
     const mockOrders = [
       // Legacy order (currency = null or 'toman')
@@ -54,7 +54,7 @@ describe('Order Financial Metrics & Excel Separation (Noor vs Legacy Toman)', ()
       },
     ];
 
-    const stats = excelExportService.calculateRevenueMetrics(mockOrders);
+    const stats = revenueStatsService.calculateRevenueMetrics(mockOrders);
 
     // Verify separation
     expect(stats.noor).toBeDefined();

@@ -1,6 +1,6 @@
 'use strict';
 
-const { getRialToNoorRate } = require('./byeMoneySettingsService');
+const byeMoneySettingsService = require('./byeMoneySettingsService');
 
 const SHIPPING_SETTING_UID = 'api::shipping-setting.shipping-setting';
 
@@ -13,7 +13,7 @@ function documentMiddleware(strapi) {
     // در زمان ایجاد، ویرایش یا کلون، مقدار نرخ ارسال همواره با نرخ بای‌مانی هماهنگ باشد
     if (['create', 'update', 'clone'].includes(context.action)) {
       try {
-        const rate = await getRialToNoorRate();
+        const rate = await byeMoneySettingsService.getRialToNoorRate();
         if (rate) {
           context.params = context.params || {};
           context.params.data = {
@@ -33,7 +33,7 @@ function documentMiddleware(strapi) {
     // در زمان خواندن (از جمله صفحه ادمین کانتنت‌منیجر)، نرخ مستقیماً از بای‌مانی نمایش داده شود
     if (['findFirst', 'findMany', 'findOne'].includes(context.action)) {
       try {
-        const rate = await getRialToNoorRate();
+        const rate = await byeMoneySettingsService.getRialToNoorRate();
         if (rate) {
           const rateStr = String(rate);
           if (Array.isArray(result)) {

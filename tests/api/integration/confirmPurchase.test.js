@@ -19,6 +19,7 @@ describe('ByeMoney Purchase Confirmation Webhook', () => {
       },
       'api::course.course': {
         findOne: jest.fn(),
+        findMany: jest.fn(),
         update: jest.fn(),
       },
     };
@@ -123,12 +124,11 @@ describe('ByeMoney Purchase Confirmation Webhook', () => {
         documentId: 'usr_doc_10',
       });
 
-      // 3. Course lookup succeeds with existing users
-      mockDbQueries['api::course.course'].findOne.mockResolvedValue({
-        id: 77,
-        documentId: 'crs_doc_20',
-        users_permissions_users: [{ id: 12 }, { id: 34 }],
-      });
+      // 3. Course lookup returns both Draft and Published versions
+      mockDbQueries['api::course.course'].findMany.mockResolvedValue([
+        { id: 76, documentId: 'crs_doc_20', publishedAt: null },
+        { id: 77, documentId: 'crs_doc_20', publishedAt: new Date() },
+      ]);
 
       // 4. Course update and Log creation mock
       mockDbQueries['api::course.course'].update.mockResolvedValue({});
@@ -150,21 +150,23 @@ describe('ByeMoney Purchase Confirmation Webhook', () => {
         message: 'Course access granted successfully',
       });
 
-      // Verify course update added user 55 without dropping 12 and 34
-      expect(mockDbQueries['api::course.course'].update).toHaveBeenCalledWith({
+      // Verify course update connected user 55 on BOTH Draft (76) and Published (77) via partial connect
+      expect(mockDbQueries['api::course.course'].update).toHaveBeenCalledTimes(2);
+      expect(mockDbQueries['api::course.course'].update).toHaveBeenNthCalledWith(1, {
+        where: { id: 76 },
+        data: {
+          users_permissions_users: { connect: [55] },
+        },
+      });
+      expect(mockDbQueries['api::course.course'].update).toHaveBeenNthCalledWith(2, {
         where: { id: 77 },
         data: {
-          users_permissions_users: [12, 34, 55],
+          users_permissions_users: { connect: [55] },
         },
       });
 
-      // Verify user update added course 77
-      expect(mockDbQueries['plugin::users-permissions.user'].update).toHaveBeenCalledWith({
-        where: { id: 55 },
-        data: {
-          courses: [77],
-        },
-      });
+      // Verify NO redundant inverse-side write to user.courses
+      expect(mockDbQueries['plugin::users-permissions.user'].update).not.toHaveBeenCalled();
 
       // Verify log entry was created with processed status
       expect(mockDbQueries['api::byemoney-purchase-log.byemoney-purchase-log'].create).toHaveBeenCalledWith({
@@ -198,13 +200,24 @@ describe('ByeMoney Purchase Confirmation Webhook', () => {
         courses: [{ id: 99 }],
       });
 
-      // Course has pre-existing user with ID 10 and 2 chapters
-      mockDbQueries['api::course.course'].findOne.mockResolvedValue({
-        id: 80,
-        documentId: 'crs_doc_m2m',
-        users_permissions_users: [{ id: 10 }],
-        chapters: [{ id: 101, title: 'Chapter 1' }, { id: 102, title: 'Chapter 2' }],
-      });
+      // Course has Draft (79, with an unpublished chapter 901) and Published (80, with chapters 101, 102)
+      mockDbQueries['api::course.course'].findMany.mockResolvedValue([
+        {
+          id: 79,
+          documentId: 'crs_doc_m2m',
+          publishedAt: null,
+          chapters: [{ id: 901, title: 'Unpublished Draft Chapter', integrationId: 'draft-uuid-901' }],
+        },
+        {
+          id: 80,
+          documentId: 'crs_doc_m2m',
+          publishedAt: new Date(),
+          chapters: [
+            { id: 101, title: 'Chapter 1', integrationId: 'pub-uuid-101' },
+            { id: 102, title: 'Chapter 2', integrationId: 'pub-uuid-102' },
+          ],
+        },
+      ]);
 
       mockDbQueries['api::course.course'].update.mockResolvedValue({});
       mockDbQueries['plugin::users-permissions.user'].update.mockResolvedValue({});
@@ -221,20 +234,27 @@ describe('ByeMoney Purchase Confirmation Webhook', () => {
       expect(result.httpStatus).toBe(200);
       expect(result.response.status).toBe('granted');
 
-      // 1. Course side: user 50 added to existing user 10
-      expect(mockDbQueries['api::course.course'].update).toHaveBeenCalledWith({
+      // 1. Course side: user 50 connected to BOTH Draft (79) and Published (80)
+      expect(mockDbQueries['api::course.course'].update).toHaveBeenCalledTimes(2);
+      expect(mockDbQueries['api::course.course'].update).toHaveBeenNthCalledWith(1, {
+        where: { id: 79 },
+        data: {
+          users_permissions_users: { connect: [50] },
+        },
+      });
+      expect(mockDbQueries['api::course.course'].update).toHaveBeenNthCalledWith(2, {
         where: { id: 80 },
         data: {
-          users_permissions_users: [10, 50],
+          users_permissions_users: { connect: [50] },
         },
       });
 
-      // 2. User side: course 80 added to existing course 99, and chapter IDs [101, 102] added to enrolledChapters
+      // 2. User side: ONLY published chapter IDs/UUIDs added (draft chapter 901 excluded; no inverse courses write)
       expect(mockDbQueries['plugin::users-permissions.user'].update).toHaveBeenCalledWith({
         where: { id: 50 },
         data: {
-          courses: [99, 80],
           enrolledChapters: [101, 102],
+          enrolledChapterIntegrationIds: ['pub-uuid-101', 'pub-uuid-102'],
         },
       });
     });
@@ -257,14 +277,18 @@ describe('ByeMoney Purchase Confirmation Webhook', () => {
           courses: [],
         });
 
-      // Course lookup by documentId returns null, then numeric lookup succeeds
-      mockDbQueries['api::course.course'].findOne
-        .mockResolvedValueOnce(null)
-        .mockResolvedValueOnce({
-          id: 888,
-          documentId: 'doc_c_888',
-          users_permissions_users: [],
-        });
+      // Course lookup by documentId returns empty, numeric lookup resolves documentId, then sibling versions loaded
+      mockDbQueries['api::course.course'].findMany
+        .mockResolvedValueOnce([])
+        .mockResolvedValueOnce([
+          { id: 887, documentId: 'doc_c_888', publishedAt: null },
+          { id: 888, documentId: 'doc_c_888', publishedAt: new Date() },
+        ]);
+      mockDbQueries['api::course.course'].findOne.mockResolvedValueOnce({
+        id: 888,
+        documentId: 'doc_c_888',
+        publishedAt: new Date(),
+      });
 
       mockDbQueries['api::course.course'].update.mockResolvedValue({});
       mockDbQueries['plugin::users-permissions.user'].update.mockResolvedValue({});
@@ -281,19 +305,20 @@ describe('ByeMoney Purchase Confirmation Webhook', () => {
       expect(result.httpStatus).toBe(200);
       expect(result.response.status).toBe('granted');
 
-      expect(mockDbQueries['api::course.course'].update).toHaveBeenCalledWith({
+      expect(mockDbQueries['api::course.course'].update).toHaveBeenCalledTimes(2);
+      expect(mockDbQueries['api::course.course'].update).toHaveBeenNthCalledWith(1, {
+        where: { id: 887 },
+        data: {
+          users_permissions_users: { connect: [555] },
+        },
+      });
+      expect(mockDbQueries['api::course.course'].update).toHaveBeenNthCalledWith(2, {
         where: { id: 888 },
         data: {
-          users_permissions_users: [555],
+          users_permissions_users: { connect: [555] },
         },
       });
-
-      expect(mockDbQueries['plugin::users-permissions.user'].update).toHaveBeenCalledWith({
-        where: { id: 555 },
-        data: {
-          courses: [888],
-        },
-      });
+      expect(mockDbQueries['plugin::users-permissions.user'].update).not.toHaveBeenCalled();
     });
   });
 
@@ -560,11 +585,10 @@ describe('ByeMoney Purchase Confirmation Webhook', () => {
         documentId: 'usr_doc_10',
       });
 
-      mockDbQueries['api::course.course'].findOne.mockResolvedValue({
-        id: 20,
-        documentId: 'crs_doc_20',
-        users_permissions_users: [],
-      });
+      mockDbQueries['api::course.course'].findMany.mockResolvedValue([
+        { id: 19, documentId: 'crs_doc_20', publishedAt: null },
+        { id: 20, documentId: 'crs_doc_20', publishedAt: new Date() },
+      ]);
 
       // DB throws unique constraint error on create
       const uniqueError = new Error('UNIQUE constraint failed: byemoney_purchase_logs.purchase_id');
@@ -604,11 +628,10 @@ describe('ByeMoney Purchase Confirmation Webhook', () => {
         documentId: 'usr_doc_A',
       });
 
-      mockDbQueries['api::course.course'].findOne.mockResolvedValue({
-        id: 20,
-        documentId: 'crs_doc_20',
-        users_permissions_users: [],
-      });
+      mockDbQueries['api::course.course'].findMany.mockResolvedValue([
+        { id: 19, documentId: 'crs_doc_20', publishedAt: null },
+        { id: 20, documentId: 'crs_doc_20', publishedAt: new Date() },
+      ]);
 
       const pgUniqueError = new Error('duplicate key value violates unique constraint "purchase_id_unique"');
       pgUniqueError.code = '23505';
@@ -647,11 +670,10 @@ describe('ByeMoney Purchase Confirmation Webhook', () => {
         documentId: 'usr_doc_10',
       });
 
-      mockDbQueries['api::course.course'].findOne.mockResolvedValue({
-        id: 20,
-        documentId: 'crs_doc_A',
-        users_permissions_users: [],
-      });
+      mockDbQueries['api::course.course'].findMany.mockResolvedValue([
+        { id: 19, documentId: 'crs_doc_A', publishedAt: null },
+        { id: 20, documentId: 'crs_doc_A', publishedAt: new Date() },
+      ]);
 
       const mysqlUniqueError = new Error("Duplicate entry 'bm_pur_race_3' for key 'purchaseId'");
       mysqlUniqueError.errno = 1062;
@@ -677,11 +699,10 @@ describe('ByeMoney Purchase Confirmation Webhook', () => {
         documentId: 'usr_doc_10',
       });
 
-      mockDbQueries['api::course.course'].findOne.mockResolvedValue({
-        id: 20,
-        documentId: 'crs_doc_20',
-        users_permissions_users: [],
-      });
+      mockDbQueries['api::course.course'].findMany.mockResolvedValue([
+        { id: 19, documentId: 'crs_doc_20', publishedAt: null },
+        { id: 20, documentId: 'crs_doc_20', publishedAt: new Date() },
+      ]);
 
       const networkError = new Error('Connection terminated unexpectedly');
       networkError.code = 'ECONNRESET';
@@ -740,11 +761,10 @@ describe('ByeMoney Purchase Confirmation Webhook', () => {
         id: 55,
         documentId: 'usr_doc_10',
       });
-      mockDbQueries['api::course.course'].findOne.mockResolvedValue({
-        id: 77,
-        documentId: 'crs_doc_20',
-        users_permissions_users: [],
-      });
+      mockDbQueries['api::course.course'].findMany.mockResolvedValue([
+        { id: 76, documentId: 'crs_doc_20', publishedAt: null },
+        { id: 77, documentId: 'crs_doc_20', publishedAt: new Date() },
+      ]);
       mockDbQueries['api::course.course'].update.mockResolvedValue({});
       mockDbQueries['plugin::users-permissions.user'].update.mockResolvedValue({});
       mockDbQueries['api::byemoney-purchase-log.byemoney-purchase-log'].create.mockResolvedValue({
@@ -787,11 +807,10 @@ describe('ByeMoney Purchase Confirmation Webhook', () => {
         id: 101,
         documentId: 'usr_doc_buyer_99',
       });
-      mockDbQueries['api::course.course'].findOne.mockResolvedValue({
-        id: 202,
-        documentId: 'crs_doc_item_88',
-        users_permissions_users: [],
-      });
+      mockDbQueries['api::course.course'].findMany.mockResolvedValue([
+        { id: 201, documentId: 'crs_doc_item_88', publishedAt: null },
+        { id: 202, documentId: 'crs_doc_item_88', publishedAt: new Date() },
+      ]);
       mockDbQueries['api::course.course'].update.mockResolvedValue({});
       mockDbQueries['plugin::users-permissions.user'].update.mockResolvedValue({});
       mockDbQueries['api::byemoney-purchase-log.byemoney-purchase-log'].create.mockResolvedValue({
@@ -814,11 +833,10 @@ describe('ByeMoney Purchase Confirmation Webhook', () => {
 
       expect(mockDbQueries['plugin::users-permissions.user'].findOne).toHaveBeenCalledWith({
         where: { documentId: 'usr_doc_buyer_99' },
-        populate: ['courses'],
       });
-      expect(mockDbQueries['api::course.course'].findOne).toHaveBeenCalledWith({
-        where: { documentId: 'crs_doc_item_88', publishedAt: { $notNull: true } },
-        populate: ['users_permissions_users', 'chapters'],
+      expect(mockDbQueries['api::course.course'].findMany).toHaveBeenCalledWith({
+        where: { documentId: 'crs_doc_item_88' },
+        populate: ['chapters'],
       });
       expect(mockDbQueries['api::byemoney-purchase-log.byemoney-purchase-log'].create).toHaveBeenCalledWith({
         data: {

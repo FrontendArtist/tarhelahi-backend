@@ -363,7 +363,7 @@ async function transition(strapi, input, action) {
       where: { id: cart.id },
       data: { state: 'committed', purchaseIds: input.purchaseIds },
     });
-    await pruneCommittedItemsFromUserCartData(strapi, input.buyerExternalUserId, cart.snapshot?.items || []);
+    await pruneCommittedItemsFromUserCartData(strapi, input.buyerExternalUserId, cart.snapshot?.items || [], { trx });
     committedNotification = {
       cartId: input.cartId,
       buyerExternalUserId: input.buyerExternalUserId,

@@ -2,6 +2,8 @@
 
 سرویس هویت، محتوا و کاتالوگ طرح الهی با Strapi. نسخهٔ دقیق وابستگی‌ها و محدودهٔ Node/npm در [package.json](package.json) و فایل قفل نگهداری می‌شوند.
 
+برای تسک و هات‌فیکس از [روند مشترک اجرا](../AGENTS.md#روند-اجرای-تسک) پیروی کن. پلن تأییدشده را دوباره تأیید نگیر. تست و خودبازبینی با مجری است و تغییر حساس به [بازبینی مستقل](../ByeMoney/docs/prompts/code-review-prompt.md) نیاز دارد.
+
 ## اجرای محلی
 
 اتصال پایگاه توسعه و متغیرهای محیطی را مطابق فایل‌های `config/` آماده کنید؛ سپس از ریشهٔ مخزن:
@@ -42,6 +44,6 @@ node --test tests/order-price-hotfix.test.js tests/pending-checkout.test.js test
 
 ## مراجع مشترک
 
-[راهنمای اسناد](../../ByeMoney/docs/README.md)، [تصمیم‌ها](../../ByeMoney/docs/architecture/ByeMoney-Decisions.md)، [کارهای باز](../../ByeMoney/TASKS.md) و [باگ‌های محمد](../../ByeMoney/HOTFIXES.md).
+[راهنمای اسناد](../../ByeMoney/docs/README.md)، [تصمیم‌ها](../../ByeMoney/docs/architecture/ByeMoney-Decisions.md)، [کارهای باز](../../ByeMoney/TASKS.md) و [باگ‌های سایت فعلی](../../ByeMoney/HOTFIXES.md).
 
 شرح تغییرات در Git است. برای شاخه‌ها فهرست تغییرات، فهرست تسک یا قرارداد موازی نسازید.

@@ -1,13 +1,14 @@
 'use strict';
 
 const { COURSE_UID, CHAPTER_TYPE } = require('./chapterCatalog');
+const {
+  USER_UID,
+  acquireBuyerLock,
+  acquireCourseLock,
+  acquirePurchaseLock,
+  mergeUserChapters,
+} = require('./courseAccessService');
 const LOG_UID = 'api::byemoney-purchase-log.byemoney-purchase-log';
-const USER_UID = 'plugin::users-permissions.user';
-
-// این قفل‌ها با تحویل سبد مشترک‌اند؛ قفل رابطه/آرایهٔ JSON در ORM معادل ندارد.
-const BUYER_LOCK = 1869767796;
-const COURSE_LOCK = 1869767799;
-const PURCHASE_LOCK = 1869767800;
 
 function result(purchaseId, httpStatus, status, message) {
   return { httpStatus, response: { success: httpStatus === 200, purchaseId, status, message } };
@@ -28,9 +29,9 @@ async function confirmChapter(strapi, payload) {
 
   return strapi.db.transaction(async ({ trx }) => {
     // ترتیب قفل‌ها با commit سبد یکسان است تا وبهوک و سبد یکدیگر را متوقف نکنند.
-    await trx.raw('SELECT pg_advisory_xact_lock(?, hashtext(?))', [BUYER_LOCK, buyerId]);
-    await trx.raw('SELECT pg_advisory_xact_lock(?, hashtext(?))', [COURSE_LOCK, parentId]);
-    await trx.raw('SELECT pg_advisory_xact_lock(?, hashtext(?))', [PURCHASE_LOCK, purchaseId]);
+    await acquireBuyerLock(trx, buyerId);
+    await acquireCourseLock(trx, parentId);
+    await acquirePurchaseLock(trx, purchaseId);
     const logs = strapi.db.query(LOG_UID);
     const existing = await logs.findOne({ where: { purchaseId } });
     if (existing) {
@@ -49,32 +50,20 @@ async function confirmChapter(strapi, payload) {
       return result(purchaseId, 404, 'error', 'خریدار یافت نشد.');
     }
     const query = strapi.db.query(COURSE_UID);
-    const criteria = { documentId: parentId, chapters: { integrationId: chapterId } };
-    const course =
-      (await query.findOne({
-        where: { ...criteria, publishedAt: { $notNull: true } },
-        populate: ['chapters'],
-      })) || (await query.findOne({ where: criteria, populate: ['chapters'] }));
+    // Unpublished draft chapters must never be used as the basis for granting access.
+    const course = await query.findOne({
+      where: {
+        documentId: parentId,
+        publishedAt: { $notNull: true },
+        chapters: { integrationId: chapterId },
+      },
+      populate: ['chapters'],
+    });
     const chapter = course?.chapters?.find((item) => item.integrationId === chapterId);
     if (!chapter) {
       return result(purchaseId, 404, 'error', 'فصل متعلق به والد اعلام‌شده یافت نشد.');
     }
-    const enrolled = Array.isArray(user.enrolledChapters) ? user.enrolledChapters : [];
-    const ids = [...new Set([...enrolled.map(Number), Number(chapter.id)])];
-    const storedUuids = Array.isArray(user.enrolledChapterIntegrationIds)
-      ? user.enrolledChapterIntegrationIds.map((id) => String(id).toLowerCase())
-      : [];
-    const chapterUuid = String(chapter.integrationId || '').trim().toLowerCase();
-    const enrolledChapterIntegrationIds = chapterUuid
-      ? [...new Set([...storedUuids, chapterUuid])]
-      : storedUuids;
-    await users.update({
-      where: { id: user.id },
-      data: {
-        enrolledChapters: ids,
-        ...(enrolledChapterIntegrationIds.length > 0 ? { enrolledChapterIntegrationIds } : {}),
-      },
-    });
+    await mergeUserChapters(strapi, user, [chapter]);
     await logs.create({
       data: {
         purchaseId,

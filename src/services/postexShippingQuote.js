@@ -16,6 +16,61 @@ const DEFAULT_FROM_CITY_ID = 573;
 const DEFAULT_COURIER = shippingDispatch.DEFAULT_COURIER;
 const DEFAULT_SERVICE_TYPE = shippingDispatch.DEFAULT_SERVICE_TYPE;
 const DEFAULT_TIMEOUT_MS = 12_000;
+const DEFAULT_QUOTE_TIMEOUT_MS = 10_000;
+
+const POSTEX_AUTH_ERROR = 'POSTEX_AUTH_ERROR';
+const POSTEX_RATE_LIMITED = 'POSTEX_RATE_LIMITED';
+const POSTEX_HTTP_5XX = 'POSTEX_HTTP_5XX';
+const POSTEX_TIMEOUT = 'POSTEX_TIMEOUT';
+const POSTEX_NETWORK_ERROR = 'POSTEX_NETWORK_ERROR';
+const POSTEX_INVALID_RESPONSE = 'POSTEX_INVALID_RESPONSE';
+const POSTEX_FORBIDDEN = 'POSTEX_FORBIDDEN';
+const POSTEX_REQUEST_REJECTED = 'POSTEX_REQUEST_REJECTED';
+const POSTEX_CONFIG_ERROR = 'POSTEX_CONFIG_ERROR';
+
+const FALLBACK_ELIGIBLE_CODES = Object.freeze(new Set([
+  POSTEX_AUTH_ERROR,
+  POSTEX_RATE_LIMITED,
+  POSTEX_HTTP_5XX,
+  POSTEX_TIMEOUT,
+  POSTEX_NETWORK_ERROR,
+  POSTEX_INVALID_RESPONSE,
+]));
+
+const NETWORK_ERROR_CODES = Object.freeze(new Set([
+  'ECONNREFUSED',
+  'ECONNRESET',
+  'ETIMEDOUT',
+  'ENOTFOUND',
+  'EAI_AGAIN',
+  'EHOSTUNREACH',
+  'ENETUNREACH',
+  'EPIPE',
+  'ERR_SOCKET_CLOSED',
+  'UND_ERR_CONNECT_TIMEOUT',
+  'UND_ERR_HEADERS_TIMEOUT',
+  'UND_ERR_BODY_TIMEOUT',
+  'UND_ERR_SOCKET',
+  'UND_ERR_ABORTED',
+]));
+
+const AUTH_403_PATTERN = /(invalid|expired|missing|revoked|disabled|unauthorized|unauthenticated).{0,25}(api[\s_-]?key|token|auth|credential)|x-api-key|(api[\s_-]?key).{0,25}(invalid|expired|missing|revoked|disabled|not\s+found|wrong|denied|rejected)|\b(unauthorized|unauthenticated|authentication)\b|کلید.{0,15}(نامعتبر|منقضی|مجاز|اشتباه)|احراز\s*هویت/i;
+
+class PostexQuoteError extends Error {
+  constructor(message, {
+    code = POSTEX_REQUEST_REJECTED,
+    fallbackEligible = false,
+    httpStatus = null,
+    networkCode = null,
+  } = {}) {
+    super(message);
+    this.name = 'PostexQuoteError';
+    this.code = code;
+    this.fallbackEligible = fallbackEligible === true && FALLBACK_ELIGIBLE_CODES.has(code);
+    this.httpStatus = Number.isInteger(httpStatus) ? httpStatus : null;
+    this.networkCode = typeof networkCode === 'string' && networkCode ? networkCode : null;
+  }
+}
 
 let cityCache = null;
 let cityCachePromise = null;
@@ -132,16 +187,35 @@ async function resolveCityId(cityName, provinceName, cfg) {
   return null;
 }
 
-async function fetchWithTimeout(cfg, url, init) {
+async function fetchWithTimeout(cfg, url, init, { readText = false } = {}) {
   const fetchImpl = cfg.fetchImpl;
   if (typeof fetchImpl !== 'function') {
-    throw new Error('فراخوانی HTTP برای پستکس در دسترس نیست.');
+    throw new PostexQuoteError('فراخوانی HTTP برای پستکس در دسترس نیست.', {
+      code: POSTEX_CONFIG_ERROR,
+      fallbackEligible: false,
+    });
   }
 
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), cfg.timeoutMs);
+  let didTimeout = false;
+  let onAbort;
+  const timer = setTimeout(() => {
+    didTimeout = true;
+    controller.abort();
+  }, cfg.timeoutMs);
+
+  const raceWithAbort = (promise) => new Promise((resolve, reject) => {
+    if (controller.signal.aborted) {
+      reject(createAbortError());
+      return;
+    }
+    onAbort = () => reject(createAbortError());
+    controller.signal.addEventListener('abort', onAbort, { once: true });
+    promise.then(resolve, reject);
+  });
+
   try {
-    return await fetchImpl(url, {
+    const response = await fetchImpl(url, {
       ...init,
       signal: controller.signal,
       headers: {
@@ -150,9 +224,173 @@ async function fetchWithTimeout(cfg, url, init) {
         ...(init.headers || {}),
       },
     });
+    if (!readText) {
+      return response;
+    }
+    const text = await raceWithAbort(response.text());
+    return { response, text };
+  } catch (error) {
+    if (!readText) {
+      throw error;
+    }
+    if (didTimeout || isTimeoutError(error)) {
+      throw new PostexQuoteError('زمان انتظار استعلام هزینهٔ پستکس به پایان رسید.', {
+        code: POSTEX_TIMEOUT,
+        fallbackEligible: true,
+      });
+    }
+    const networkCode = extractNetworkErrorCode(error);
+    if (networkCode || isFetchNetworkError(error)) {
+      throw new PostexQuoteError('ارتباط با سرویس پستکس برقرار نشد.', {
+        code: POSTEX_NETWORK_ERROR,
+        fallbackEligible: true,
+        networkCode: networkCode || null,
+      });
+    }
+    throw error;
   } finally {
+    if (onAbort) {
+      controller.signal.removeEventListener('abort', onAbort);
+    }
     clearTimeout(timer);
   }
+}
+
+function createAbortError() {
+  const err = new Error('The operation was aborted.');
+  err.name = 'AbortError';
+  return err;
+}
+
+function isTimeoutError(error) {
+  if (!error || typeof error !== 'object') {
+    return false;
+  }
+  return error.name === 'AbortError' || error.name === 'TimeoutError';
+}
+
+function extractNetworkErrorCode(error) {
+  if (!error || typeof error !== 'object') {
+    return null;
+  }
+  const direct = typeof error.code === 'string' ? error.code : null;
+  if (direct && NETWORK_ERROR_CODES.has(direct)) {
+    return direct;
+  }
+  const causeCode = typeof error.cause?.code === 'string' ? error.cause.code : null;
+  if (causeCode && NETWORK_ERROR_CODES.has(causeCode)) {
+    return causeCode;
+  }
+  return null;
+}
+
+function isFetchNetworkError(error) {
+  return error instanceof TypeError
+    && typeof error.message === 'string'
+    && /fetch failed|network/i.test(error.message);
+}
+
+function parseJsonObjectSafe(text) {
+  if (typeof text !== 'string' || !text.trim()) {
+    return { ok: false, payload: null };
+  }
+  try {
+    const parsed = JSON.parse(text);
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      return { ok: false, payload: null };
+    }
+    return { ok: true, payload: parsed };
+  } catch {
+    return { ok: false, payload: null };
+  }
+}
+
+function hasNonEmptyErrorField(node) {
+  if (node == null) {
+    return false;
+  }
+  if (typeof node === 'string') {
+    return node.trim().length > 0;
+  }
+  if (Array.isArray(node)) {
+    return node.some((entry) => hasNonEmptyErrorField(entry));
+  }
+  if (typeof node === 'object') {
+    return Object.values(node).some((value) => hasNonEmptyErrorField(value));
+  }
+  return false;
+}
+
+function isBusinessRejectionPayload(payload) {
+  if (!payload || typeof payload !== 'object' || Array.isArray(payload)) {
+    return false;
+  }
+  if (payload.is_success === false || payload.success === false || payload.isSuccess === false) {
+    return true;
+  }
+  return hasNonEmptyErrorField(payload.errors) || hasNonEmptyErrorField(payload.invalid_fields);
+}
+
+function parseTotalCostIrr(raw) {
+  if (raw == null || typeof raw === 'boolean') {
+    return null;
+  }
+  if (typeof raw === 'number') {
+    return Number.isSafeInteger(raw) && raw >= 0 ? raw : null;
+  }
+  if (typeof raw === 'string') {
+    const trimmed = raw.trim();
+    if (!/^\d+$/.test(trimmed)) {
+      return null;
+    }
+    const parsed = Number(trimmed);
+    return Number.isSafeInteger(parsed) && parsed >= 0 ? parsed : null;
+  }
+  return null;
+}
+
+function classifyHttpFailure(status, payload) {
+  const message = extractErrorMessage(payload, status);
+  if (status === 401) {
+    return new PostexQuoteError(message, {
+      code: POSTEX_AUTH_ERROR,
+      fallbackEligible: true,
+      httpStatus: status,
+    });
+  }
+  if (status === 429) {
+    return new PostexQuoteError(message, {
+      code: POSTEX_RATE_LIMITED,
+      fallbackEligible: true,
+      httpStatus: status,
+    });
+  }
+  if (status >= 500 && status <= 599) {
+    return new PostexQuoteError(message, {
+      code: POSTEX_HTTP_5XX,
+      fallbackEligible: true,
+      httpStatus: status,
+    });
+  }
+  if (status === 403) {
+    if (payload && AUTH_403_PATTERN.test(message)) {
+      return new PostexQuoteError(message, {
+        code: POSTEX_AUTH_ERROR,
+        fallbackEligible: true,
+        httpStatus: status,
+      });
+    }
+    return new PostexQuoteError(message, {
+      code: POSTEX_FORBIDDEN,
+      fallbackEligible: false,
+      httpStatus: status,
+    });
+  }
+  return new PostexQuoteError(message, {
+    code: POSTEX_REQUEST_REJECTED,
+    fallbackEligible: false,
+    httpStatus: status,
+  });
 }
 
 function collectFieldErrors(node, path, out) {
@@ -217,20 +455,29 @@ function assertPositiveInt(name, value) {
 async function quoteTotalCostIrr(input, overrides = {}) {
   const cfg = configFromEnv(overrides);
   if (!cfg.apiKey) {
-    throw new Error('کلید دسترسی پستکس تنظیم نشده است.');
+    throw new PostexQuoteError('کلید دسترسی پستکس تنظیم نشده است.', {
+      code: POSTEX_CONFIG_ERROR,
+      fallbackEligible: false,
+    });
   }
 
   let toCityId;
   if (input.toCityCode != null) {
     const direct = Number(input.toCityCode);
     if (!Number.isSafeInteger(direct) || direct < 1) {
-      throw new Error('شناسهٔ محل گیرنده معتبر نیست.');
+      throw new PostexQuoteError('شناسهٔ محل گیرنده معتبر نیست.', {
+        code: POSTEX_CONFIG_ERROR,
+        fallbackEligible: false,
+      });
     }
     toCityId = direct;
   } else {
     toCityId = await resolveCityId(input.cityName, input.provinceName, cfg);
     if (toCityId == null) {
-      throw new Error(`شهر گیرنده «${input.cityName || 'نامشخص'}» در فهرست پستکس یافت نشد.`);
+      throw new PostexQuoteError(`شهر گیرنده «${input.cityName || 'نامشخص'}» در فهرست پستکس یافت نشد.`, {
+        code: POSTEX_REQUEST_REJECTED,
+        fallbackEligible: false,
+      });
     }
   }
 
@@ -275,27 +522,72 @@ async function quoteTotalCostIrr(input, overrides = {}) {
     },
   };
 
-  const response = await fetchWithTimeout(cfg, `${cfg.baseUrl}/api/v1/shipping/quotes`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(body),
-  });
+  const envTimeoutMs = Number(process.env.POSTEX_QUOTE_TIMEOUT_MS);
+  const timeoutMs = Number(overrides.timeoutMs) > 0
+    ? Number(overrides.timeoutMs)
+    : (envTimeoutMs > 0 ? envTimeoutMs : DEFAULT_QUOTE_TIMEOUT_MS);
+  const quoteCfg = {
+    ...cfg,
+    timeoutMs,
+  };
 
-  const text = await response.text();
-  let payload;
+  let response;
+  let text;
   try {
-    payload = text ? JSON.parse(text) : null;
-  } catch {
-    throw new Error(`پاسخ نامعتبر پستکس (${response.status}).`);
+    ({ response, text } = await fetchWithTimeout(
+      quoteCfg,
+      `${quoteCfg.baseUrl}/api/v1/shipping/quotes`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(body),
+      },
+      { readText: true },
+    ));
+  } catch (error) {
+    if (error instanceof PostexQuoteError) {
+      throw error;
+    }
+    throw error;
   }
+
+  if (!response || typeof response.ok !== 'boolean' || (!response.ok && !Number.isInteger(response.status))) {
+    throw new PostexQuoteError('پاسخ نامعتبر پستکس.', {
+      code: POSTEX_INVALID_RESPONSE,
+      fallbackEligible: true,
+    });
+  }
+
+  const httpStatus = Number.isInteger(response.status) ? response.status : 200;
+  const parsed = parseJsonObjectSafe(text);
 
   if (!response.ok) {
-    throw new Error(extractErrorMessage(payload, response.status));
+    throw classifyHttpFailure(response.status, parsed.payload);
   }
 
-  const total = Number(payload?.total_cost);
-  if (!Number.isSafeInteger(total) || total < 0) {
-    throw new Error('مبلغ برآورد پستکس نامعتبر است.');
+  if (!parsed.ok) {
+    throw new PostexQuoteError(`پاسخ نامعتبر پستکس (${httpStatus}).`, {
+      code: POSTEX_INVALID_RESPONSE,
+      fallbackEligible: true,
+      httpStatus,
+    });
+  }
+
+  if (isBusinessRejectionPayload(parsed.payload)) {
+    throw new PostexQuoteError(extractErrorMessage(parsed.payload, httpStatus), {
+      code: POSTEX_REQUEST_REJECTED,
+      fallbackEligible: false,
+      httpStatus,
+    });
+  }
+
+  const total = parseTotalCostIrr(parsed.payload.total_cost);
+  if (total === null) {
+    throw new PostexQuoteError('مبلغ برآورد پستکس نامعتبر است.', {
+      code: POSTEX_INVALID_RESPONSE,
+      fallbackEligible: true,
+      httpStatus,
+    });
   }
   return total;
 }
@@ -329,4 +621,17 @@ module.exports = {
   DEFAULT_FROM_CITY_ID,
   DEFAULT_COURIER,
   DEFAULT_SERVICE_TYPE,
+  DEFAULT_TIMEOUT_MS,
+  DEFAULT_QUOTE_TIMEOUT_MS,
+  PostexQuoteError,
+  POSTEX_AUTH_ERROR,
+  POSTEX_RATE_LIMITED,
+  POSTEX_HTTP_5XX,
+  POSTEX_TIMEOUT,
+  POSTEX_NETWORK_ERROR,
+  POSTEX_INVALID_RESPONSE,
+  POSTEX_FORBIDDEN,
+  POSTEX_REQUEST_REJECTED,
+  POSTEX_CONFIG_ERROR,
+  FALLBACK_ELIGIBLE_CODES,
 };

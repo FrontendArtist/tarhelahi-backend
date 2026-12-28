@@ -180,19 +180,17 @@ async function pruneCommittedItemsFromUserCartData(strapi, buyerExternalUserId, 
     );
 
     const nextRevision = (currentRevision ?? 0) + 1;
-    const nextCartData = remaining.length === 0
-      ? null
-      : {
-          ...user.cartData,
-          state: {
-            ...user.cartData.state,
-            items: remaining,
-            itemsCount: remaining.length,
-            totalPrice,
-          },
-          revision: nextRevision,
-          updatedAt: new Date().toISOString(),
-        };
+    const nextCartData = {
+      ...user.cartData,
+      state: {
+        ...user.cartData.state,
+        items: remaining,
+        itemsCount: remaining.length,
+        totalPrice,
+      },
+      revision: nextRevision,
+      updatedAt: new Date().toISOString(),
+    };
 
     await userRepo.update({
       where: { id: user.id },
@@ -202,13 +200,15 @@ async function pruneCommittedItemsFromUserCartData(strapi, buyerExternalUserId, 
     return {
       pruned,
       remainingCount: remaining.length,
-      revision: nextCartData === null ? nextRevision : nextCartData.revision,
+      revision: nextRevision,
     };
   } catch (error) {
-    strapi.log?.error?.(
+    strapi.log?.warn?.(
       `[cartDataPruner] Failed to prune cartData for user ${buyerExternalUserId}: ${error?.message || error}`,
     );
-    throw error;
+    // PostgreSQL leaves a failed transaction aborted; let its owner roll back.
+    if (trx) throw error;
+    return { pruned: 0 };
   }
 }
 

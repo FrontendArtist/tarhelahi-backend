@@ -133,5 +133,12 @@ module.exports = {
         `[ProductViewCounter] destroy flush skipped: ${error instanceof Error ? error.message : error}`,
       );
     }
+    try {
+      await require('./services/byeMoneySettingsService').closePool();
+    } catch (error) {
+      strapi.log.warn(
+        `[ByeMoneySettings] destroy closePool skipped: ${error instanceof Error ? error.message : error}`,
+      );
+    }
   },
 };

@@ -32,27 +32,8 @@ function isTestPhoneModeEnabled() {
 }
 
 /**
- * فهرست شماره‌های تست مجاز از env (جداشده با ویرگول)
- */
-function getAllowedTestPhones() {
-  const raw = process.env.OTP_TEST_PHONES || '';
-  const set = new Set();
-  for (const entry of raw.split(',')) {
-    const cleaned = normalizeDigits(entry).replace(TEST_PHONE_PREFIX_REGEX, '').replace(/[^\d+]/g, '');
-    if (!cleaned) continue;
-    let normalized = cleaned.replace(/^(?:\+98|0098|98)/, '');
-    if (!normalized.startsWith('0')) {
-      normalized = '0' + normalized;
-    }
-    if (/^09\d{9}$/.test(normalized)) {
-      set.add(normalized);
-    }
-  }
-  return set;
-}
-
-/**
  * بررسی حالت تست ادمین
+ * در محیط غیرپروداکشن همیشه فعال است؛ در production فقط وقتی ALLOW_TEST_PHONES=true باشد
  */
 function isTestPhoneNumber(rawPhone) {
   if (!isTestPhoneModeEnabled()) return false;
@@ -64,13 +45,7 @@ function isTestPhoneNumber(rawPhone) {
     .replace(/[^\d+]/g, '')
     .replace(/^(?:\+98|0098|98)/, '');
   const normalizedTarget = target.startsWith('0') ? target : '0' + target;
-  if (!/^09\d{9}$/.test(normalizedTarget)) return false;
-
-  const allowedPhones = getAllowedTestPhones();
-  if (process.env.NODE_ENV === 'production') {
-    return allowedPhones.has(normalizedTarget);
-  }
-  return allowedPhones.size === 0 || allowedPhones.has(normalizedTarget);
+  return /^09\d{9}$/.test(normalizedTarget);
 }
 
 /**

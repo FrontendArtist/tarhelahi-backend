@@ -8,6 +8,7 @@ const postexBoxes = require('./postexBoxes');
 
 const MODE_FIXED = 'fixed';
 const MODE_POSTEX = 'postex';
+const FALLBACK_RULE_LABEL = 'نرخ ثابت جایگزین';
 const IR_POST_MAX_DECLARED_VALUE_IRR = 5_000_000_000;
 
 const INVALID_ADDRESS = 'INVALID_ADDRESS';
@@ -298,15 +299,96 @@ function readPackagingAmount(settings) {
   });
 }
 
+function parseStrictNonNegativeInt(raw) {
+  if (raw == null || typeof raw === 'boolean') {
+    return null;
+  }
+  if (typeof raw === 'number') {
+    return Number.isSafeInteger(raw) && raw >= 0 ? raw : null;
+  }
+  if (typeof raw === 'string') {
+    const trimmed = raw.trim();
+    if (!/^\d+$/.test(trimmed)) {
+      return null;
+    }
+    const parsed = Number(trimmed);
+    return Number.isSafeInteger(parsed) && parsed >= 0 ? parsed : null;
+  }
+  return null;
+}
+
+function readFallbackFixedAmount(settings) {
+  const amount = parseStrictNonNegativeInt(settings?.fixedAmountInNoor);
+  if (amount === null || amount < 1) {
+    throwShippingConflict({
+      reason: CARRIER_UNAVAILABLE,
+      diagnostic: 'مبلغ ثابت جایگزین ارسال معتبر نیست.',
+    });
+  }
+  return amount;
+}
+
+function readFallbackPackagingAmount(settings) {
+  const amount = parseStrictNonNegativeInt(settings?.packagingAmountInNoor);
+  if (amount === null) {
+    throwShippingConflict({
+      reason: SHIPPING_CONFIG_ERROR,
+      diagnostic: 'هزینهٔ بسته‌بندی برای نرخ ثابت جایگزین معتبر نیست.',
+    });
+  }
+  return amount;
+}
+
+function isFallbackEligibleError(error) {
+  return Boolean(
+    error
+    && error.fallbackEligible === true
+    && postexQuote.FALLBACK_ELIGIBLE_CODES?.has(error.code),
+  );
+}
+
+function logShippingFallback(strapi, details) {
+  const ctx = shippingContext.getStore() || {};
+  const payload = {
+    reason: details.reason,
+    httpStatus: details.httpStatus ?? null,
+    networkCode: details.networkCode ?? null,
+    originId: ctx.originId ?? null,
+    productIds: idList(details.productIds, ctx.productIds),
+    fallbackAmountInNoor: details.fallbackAmountInNoor,
+    packagingAmountInNoor: details.packagingAmountInNoor,
+    requestPostexPackaging: details.requestPostexPackaging === true,
+    durationMs: Number.isFinite(details.durationMs) ? Math.max(0, Math.round(details.durationMs)) : null,
+  };
+  const logger = (strapi || ctx.strapi || global.strapi)?.log;
+  logger?.warn?.(`[SHIPPING_FALLBACK] ${JSON.stringify(payload)}`);
+}
+
 /**
  * Cost mode, rate, threshold, fixed amount, and the effective packaging choice.
- * A nonzero manual fee is included only while Postex packaging is off.
- * Invalid rate or manual packaging raises the same calculation conflict.
+ * In manual packaging mode, a nonzero fee is included in `packagingAmount`.
+ * In Postex packaging mode, `packagingAmountInNoor` is still tracked in
+ * `fallbackPackaging` (without failing on blank/invalid values during normal
+ * Postex quotes) so fallback-sensitive changes invalidate the fingerprint.
  */
 function shippingStamp(settings) {
   assertThreshold(settings?.freeShippingThresholdInNoor);
   const requestPostexPackaging = effectivePostexPackaging(settings);
   const packagingAmount = requestPostexPackaging ? 0 : readPackagingAmount(settings);
+  let fallbackPackaging;
+  let fallbackPackagingInvalid = false;
+  if (requestPostexPackaging) {
+    const raw = settings?.packagingAmountInNoor;
+    const isBlank = raw == null || (typeof raw === 'string' && raw.trim() === '');
+    if (!isBlank) {
+      const parsed = parseStrictNonNegativeInt(raw);
+      if (parsed !== null) {
+        fallbackPackaging = parsed;
+      } else {
+        fallbackPackagingInvalid = true;
+      }
+    }
+  }
   return {
     costMode: readMode(settings),
     rate: shippingRate(settings),
@@ -314,6 +396,8 @@ function shippingStamp(settings) {
     fixedAmount: wholeOrNull(settings?.fixedAmountInNoor),
     ...(packagingAmount > 0 ? { packagingAmount } : {}),
     ...(requestPostexPackaging ? { requestPostexPackaging: true } : {}),
+    ...(fallbackPackaging !== undefined ? { fallbackPackaging } : {}),
+    ...(fallbackPackagingInvalid ? { fallbackPackagingInvalid: true } : {}),
   };
 }
 
@@ -460,7 +544,7 @@ function acceptedQuoteIrr(value) {
   return totalIrr;
 }
 
-async function requestPostexTotal(strapi, parcel, addressSnapshot, overrides) {
+async function requestPostexOutcomeInternal(strapi, parcel, addressSnapshot, overrides) {
   if (!postexQuote.isConfigured(overrides)) {
     throwShippingConflict({
       reason: SHIPPING_CONFIG_ERROR,
@@ -491,8 +575,9 @@ async function requestPostexTotal(strapi, parcel, addressSnapshot, overrides) {
 
   assertParcelValueCap(parcel.totalValueIrr);
 
+  const startedAt = Date.now();
   try {
-    return await postexQuote.quoteParcelCostIrr(
+    const quoted = await postexQuote.quoteParcelCostIrr(
       {
         toCityCode,
         parcelValueIrr: parcel.totalValueIrr,
@@ -505,16 +590,40 @@ async function requestPostexTotal(strapi, parcel, addressSnapshot, overrides) {
       },
       overrides,
     );
+    const totalIrr = acceptedQuoteIrr(quoted?.totalIrr);
+    return { source: 'postex', totalIrr };
   } catch (error) {
-    const diagnostic = error instanceof Error && error.message
-      ? error.message
-      : 'carrier request failed';
+    const durationMs = Math.max(0, Date.now() - startedAt);
+    if (isFallbackEligibleError(error)) {
+      return {
+        source: 'fallback',
+        fallbackReason: error.code,
+        httpStatus: error.httpStatus ?? null,
+        networkCode: error.networkCode ?? null,
+        durationMs,
+      };
+    }
+    if (error instanceof postexQuote.PostexQuoteError) {
+      throwShippingConflict({
+        reason: CARRIER_UNAVAILABLE,
+        diagnostic: error.message || 'carrier request rejected',
+        strapi,
+      });
+    }
+    throw error;
+  }
+}
+
+async function requestPostexTotal(strapi, parcel, addressSnapshot, overrides) {
+  const outcome = await requestPostexOutcomeInternal(strapi, parcel, addressSnapshot, overrides);
+  if (outcome.source !== 'postex') {
     throwShippingConflict({
       reason: CARRIER_UNAVAILABLE,
-      diagnostic,
+      diagnostic: outcome.fallbackReason || 'carrier unavailable',
       strapi,
     });
   }
+  return { totalIrr: outcome.totalIrr, declaredValueIrr: parcel.totalValueIrr };
 }
 
 function withCollectionType(overrides, settings) {
@@ -533,7 +642,7 @@ function withCollectionType(overrides, settings) {
   };
 }
 
-async function postexTotalIrr(strapi, physicalItems, addressSnapshot, overrides = {}) {
+async function quotePostexOutcome(strapi, physicalItems, addressSnapshot, overrides = {}) {
   const list = Array.isArray(physicalItems) ? physicalItems : [];
   return bindContext({
     strapi,
@@ -541,17 +650,28 @@ async function postexTotalIrr(strapi, physicalItems, addressSnapshot, overrides 
     originId: overrides.originId,
     productIds: list.map((item) => item.externalId).filter((id) => typeof id === 'string' && id),
     itemIds: list.map((item) => item.externalId).filter((id) => typeof id === 'string' && id),
-  }, () => postexTotalIrrInContext(strapi, list, addressSnapshot, overrides));
+  }, () => quotePostexOutcomeInContext(strapi, list, addressSnapshot, overrides));
 }
 
-async function postexTotalIrrInContext(strapi, physicalItems, addressSnapshot, overrides) {
+async function quotePostexOutcomeInContext(strapi, physicalItems, addressSnapshot, overrides) {
   const settings = await strapi.db.query('api::shipping-setting.shipping-setting').findOne({});
   const rate = shippingRate(settings);
   const parcel = cartParcel(physicalItems, rate);
-  const quoted = await requestPostexTotal(
+  return requestPostexOutcomeInternal(
     strapi, parcel, addressSnapshot, withCollectionType(overrides, settings),
   );
-  return quoted.totalIrr;
+}
+
+async function postexTotalIrr(strapi, physicalItems, addressSnapshot, overrides = {}) {
+  const outcome = await quotePostexOutcome(strapi, physicalItems, addressSnapshot, overrides);
+  if (outcome.source !== 'postex') {
+    throwShippingConflict({
+      reason: CARRIER_UNAVAILABLE,
+      diagnostic: outcome.fallbackReason || 'carrier unavailable',
+      strapi,
+    });
+  }
+  return outcome.totalIrr;
 }
 
 function shippingResult({
@@ -570,6 +690,50 @@ function shippingResult({
     parcelQuotes,
     requestPostexPackaging: requestPostexPackaging === true,
   };
+}
+
+function buildFallbackResult(strapi, settings, physicalItems, rate, requestPostexPackaging, outcome) {
+  const fixedAmount = readFallbackFixedAmount(settings);
+  const packagingAmount = readFallbackPackagingAmount(settings);
+  const totalAmount = fixedAmount + packagingAmount;
+  if (!Number.isSafeInteger(totalAmount) || totalAmount < 1) {
+    throwShippingConflict({
+      reason: SHIPPING_CONFIG_ERROR,
+      diagnostic: 'مجموع مبلغ ثابت جایگزین و هزینهٔ بسته‌بندی معتبر نیست.',
+      strapi,
+    });
+  }
+  const parcelQuotes = attachDeclaredValues(physicalItems, rate);
+  logShippingFallback(strapi, {
+    reason: outcome.fallbackReason,
+    httpStatus: outcome.httpStatus ?? null,
+    networkCode: outcome.networkCode ?? null,
+    fallbackAmountInNoor: fixedAmount,
+    packagingAmountInNoor: packagingAmount,
+    requestPostexPackaging,
+    durationMs: outcome.durationMs ?? null,
+  });
+  return shippingResult({
+    shippingAmountInNoor: totalAmount,
+    packagingAmountInNoor: packagingAmount,
+    estimatedCarrierCostIrr: null,
+    shippingRuleLabel: FALLBACK_RULE_LABEL,
+    parcelQuotes,
+    requestPostexPackaging,
+  });
+}
+
+function isValidPostexOutcome(outcome) {
+  if (!outcome || typeof outcome !== 'object') {
+    return false;
+  }
+  if (outcome.source === 'postex') {
+    return Number.isSafeInteger(outcome.totalIrr) && outcome.totalIrr >= 0;
+  }
+  if (outcome.source === 'fallback') {
+    return typeof outcome.fallbackReason === 'string' && postexQuote.FALLBACK_ELIGIBLE_CODES.has(outcome.fallbackReason);
+  }
+  return false;
 }
 
 async function calculatePostex(strapi, settings, subtotal, addressSnapshot, physicalItems, overrides = {}) {
@@ -594,11 +758,34 @@ async function calculatePostex(strapi, settings, subtotal, addressSnapshot, phys
 
   assertParcelValueCap(parcel.totalValueIrr);
 
-  const quoteOverrides = withCollectionType(overrides, settings);
-  const totalIrr = overrides.quotedTotalIrr != null
-    ? acceptedQuoteIrr(overrides.quotedTotalIrr)
-    : (await requestPostexTotal(strapi, parcel, addressSnapshot, quoteOverrides)).totalIrr;
+  let outcome;
+  if (Object.prototype.hasOwnProperty.call(overrides, 'postexOutcome') && overrides.postexOutcome !== undefined) {
+    if (!isValidPostexOutcome(overrides.postexOutcome)) {
+      throwShippingConflict({
+        reason: CARRIER_UNAVAILABLE,
+        diagnostic: 'نتیجهٔ استعلام ارسال معتبر نیست.',
+        strapi,
+      });
+    }
+    outcome = overrides.postexOutcome;
+  } else if (overrides.quotedTotalIrr != null) {
+    outcome = { source: 'postex', totalIrr: acceptedQuoteIrr(overrides.quotedTotalIrr) };
+  } else if (overrides.requirePreparedOutcome === true) {
+    throwShippingConflict({
+      reason: CARRIER_UNAVAILABLE,
+      diagnostic: 'نتیجهٔ استعلام ارسال پیش از تراکنش ثبت نشده است.',
+      strapi,
+    });
+  } else {
+    const quoteOverrides = withCollectionType(overrides, settings);
+    outcome = await requestPostexOutcomeInternal(strapi, parcel, addressSnapshot, quoteOverrides);
+  }
 
+  if (outcome.source === 'fallback') {
+    return buildFallbackResult(strapi, settings, physicalItems, rate, requestPostexPackaging, outcome);
+  }
+
+  const totalIrr = acceptedQuoteIrr(outcome.totalIrr);
   const baseAmount = rialToWholeNoor(totalIrr, rate);
   if (!Number.isSafeInteger(baseAmount) || baseAmount < 0) {
     throwShippingConflict({
@@ -672,7 +859,11 @@ module.exports = {
   readMode,
   effectivePostexPackaging,
   shippingStamp,
+  quotePostexOutcome,
+  isValidPostexOutcome,
   postexTotalIrr,
+  parseStrictNonNegativeInt,
+  FALLBACK_RULE_LABEL,
   bindContext,
   setContext,
   throwShippingConflict,

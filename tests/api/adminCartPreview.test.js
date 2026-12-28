@@ -16,7 +16,7 @@ function setup({ role = 'administrator', beneficiary = { documentId: 'ben', conf
       query: (uid) => {
         if (uid === 'api::course.course') return { findOne: async () => null, findMany: async () => [] };
         if (uid === 'api::byemoney-purchase-log.byemoney-purchase-log' || uid === 'api::order.order') {
-          return { findMany: async () => [] };
+          return { findMany: async () => [], create: writes, update: writes };
         }
         if (uid !== USER_UID) throw new Error('پیش‌نمایش نباید جدول رزرو را بخواند.');
         return {

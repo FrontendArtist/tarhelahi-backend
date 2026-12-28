@@ -308,7 +308,10 @@ async function main() {
         console.log('[Backfill] 👤 در حال به‌روزرسانی لیست دسترسی کاربران (enrolledChapterIntegrationIds)...');
         
         // پیدا کردن سفارش‌های موفق (جدول پیوند کامپوننت‌ها در استراپی ۵: orders_cmps)
+        // پشتیبانی از هر دو مقدار انگلیسی و برچسب فارسی (financialEnums) و حذف سفارش‌های لغوشده
         const cmpTable = (await trx.schema.hasTable('orders_cmps')) ? 'orders_cmps' : 'orders_components';
+        const paidOrderStatuses = ['paid', 'confirmed', 'processing', 'shipped', 'delivered', 'پرداخت شده', 'ارسال شده', 'تحویل داده شده'];
+        const canceledOrderStatuses = ['canceled', 'cancelled', 'لغو شده'];
         const paidOrders = await trx('orders')
           .join('orders_user_lnk as user_link', 'user_link.order_id', 'orders.id')
           .join(`${cmpTable} as cmp`, 'cmp.entity_id', 'orders.id')
@@ -316,7 +319,12 @@ async function main() {
           .where('cmp.component_type', 'order.course-order-item')
           .whereNotNull('item.chapter_integration_id')
           .where(function() {
-            this.where('orders.order_status', 'paid').orWhere('orders.payment_status', 'paid');
+            this.whereIn('orders.order_status', paidOrderStatuses)
+              .orWhereIn('orders.payment_status', ['paid', 'پرداخت شده']);
+          })
+          .where(function() {
+            this.whereNull('orders.order_status')
+              .orWhereNotIn('orders.order_status', canceledOrderStatuses);
           })
           .select('user_link.user_id as userId', 'item.chapter_integration_id as integrationId');
 

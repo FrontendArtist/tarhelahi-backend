@@ -3,6 +3,7 @@
 const { CASE, HISTORY, OPERATION, money, failure, syncReview, resolveReview } = require('../../../services/gatewayReviewWorkflow');
 const { getThresholdMinutes, setThresholdMinutes } = require('../../../services/gatewayReviewRecovery');
 const { getBankResults } = require('../../../services/gatewayReviewBankResults');
+const { ALLOWED_REASONS } = require('../../../services/gatewayReviewCases');
 
 const OUTCOME_DESCRIPTIONS = new Map([
   ['PAID_AND_CONFIRMED', 'پرداخت شده و نور شارژ شده'],
@@ -111,10 +112,43 @@ module.exports = require('@strapi/strapi').factories.createCoreController(CASE, 
       const pageSize = Math.min(100, Math.max(1, Math.floor(Number(ctx.query?.pageSize) || 25)));
       const where = {};
       if (['open', 'resolved'].includes(ctx.query?.status)) where.status = ctx.query.status;
-      if (ctx.query?.reasonCode) where.reasonCode = ctx.query.reasonCode;
-      const [rows, total] = await Promise.all([
+      if (ctx.query?.reasonCode) {
+        where.reasonCode = ctx.query.reasonCode;
+      } else if (ALLOWED_REASONS.includes(ctx.query?.excludeReasonCode)) {
+        where.reasonCode = { $ne: ctx.query.excludeReasonCode };
+      }
+      const search = String(ctx.query?.search || '').trim().replace(/[۰-۹٠-٩]/g, digit =>
+        String('۰۱۲۳۴۵۶۷۸۹'.includes(digit) ? '۰۱۲۳۴۵۶۷۸۹'.indexOf(digit) : '٠١٢٣٤٥٦٧٨٩'.indexOf(digit)));
+      if (search.length > 50) throw failure(400, 'REVIEW_INVALID_SEARCH');
+      if (search) {
+        const attempts = await strapi.db.query('api::gateway-payment-attempt.gateway-payment-attempt').findMany({
+          where: { $or: [{ refNum: search }, { rrn: search }] },
+          select: ['resNum', 'topUpRequestId'],
+        });
+        where.$or = [
+          { clientReferenceCode: search.toUpperCase() },
+          ...attempts.filter(a => a.resNum && a.topUpRequestId).map(a => ({
+            clientReferenceCode: a.resNum, topUpRequestId: a.topUpRequestId,
+          })),
+        ];
+      }
+      const countBaseWhere = {
+        ...(ctx.query?.reasonCode ? { reasonCode: ctx.query.reasonCode } : {}),
+        ...(where.$or ? { $or: where.$or } : {}),
+      };
+      const actionWhere = {
+        status: 'open',
+        ...(ctx.query?.reasonCode ? { reasonCode: ctx.query.reasonCode } : { reasonCode: { $ne: 'NO_CALLBACK' } }),
+        ...(where.$or ? { $or: where.$or } : {}),
+      };
+      const resolvedWhere = { status: 'resolved', ...countBaseWhere };
+      const allWhere = { ...countBaseWhere };
+      const [rows, total, actionCount, resolvedCount, allCount] = await Promise.all([
         strapi.db.query(CASE).findMany({ where, orderBy: { openedAtUtc: 'desc' }, offset: (page - 1) * pageSize, limit: pageSize }),
         strapi.db.query(CASE).count({ where }),
+        strapi.db.query(CASE).count({ where: actionWhere }),
+        strapi.db.query(CASE).count({ where: resolvedWhere }),
+        strapi.db.query(CASE).count({ where: allWhere }),
       ]);
       // نسخه نمایشی پرونده‌های قدیمی پس از مهاجرت از مرجع مالی تازه می‌شود.
       const currentRows = await Promise.all(rows.map(row =>
@@ -122,10 +156,14 @@ module.exports = require('@strapi/strapi').factories.createCoreController(CASE, 
         (row.manualRefundReference || ['MANUAL_REFUND', 'NO_MATCHING_DEPOSIT'].includes(row.outcomeCode))
           ? syncReview(strapi, row) : row));
       const bankResults = await getBankResults(strapi, currentRows.map(row => row.clientReferenceCode));
-      ctx.body = { data: currentRows.map(row => ({
-        ...publicCase(row),
-        ...(bankResults.get(row.clientReferenceCode) || { bankResultCode: null, bankResultDescription: null, bankResultStage: null }),
-      })), pagination: { page, pageSize, total } };
+      ctx.body = {
+        data: currentRows.map(row => ({
+          ...publicCase(row),
+          ...(bankResults.get(row.clientReferenceCode) || { bankResultCode: null, bankResultDescription: null, bankResultStage: null }),
+        })),
+        pagination: { page, pageSize, total },
+        counts: { action: actionCount, resolved: resolvedCount, all: allCount },
+      };
     }),
     findOne: action(async (ctx) => { ctx.body = { data: await detail(strapi, await findCase(ctx), ctx) }; }),
     resolve: action(async (ctx) => {

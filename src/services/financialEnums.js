@@ -1,6 +1,8 @@
 'use strict';
 
+const { AsyncLocalStorage } = require('node:async_hooks');
 const { asyncLocalStorage } = require('../utils/uploadPath');
+const internalWriteContext = new AsyncLocalStorage();
 
 /**
  * نگاشت دوزبانه (کد انگلیسی <-> برچسب فارسی) برای تمام فیلدهای Enumeration بخش‌های مالی.
@@ -330,6 +332,10 @@ function isAdminUiRequest() {
   );
 }
 
+function shouldPreserveLabels() {
+  return isAdminUiRequest() || Boolean(internalWriteContext.getStore());
+}
+
 const WRITE_ACTIONS = new Set(['create', 'update', 'clone', 'publish']);
 
 /**
@@ -344,11 +350,15 @@ function documentMiddleware() {
     if (params && params.filters) {
       params.filters = translateWhereToLabels(uid, params.filters);
     }
-    if (FINANCIAL_ENUMS[uid] && WRITE_ACTIONS.has(action) && params && params.data) {
+    const isWriteAction = WRITE_ACTIONS.has(action);
+    if (FINANCIAL_ENUMS[uid] && isWriteAction && params && params.data) {
       params.data = translateDataToLabels(uid, params.data);
     }
-    const result = await next();
-    if (!isAdminUiRequest()) {
+    const wasInWrite = Boolean(internalWriteContext.getStore());
+    const result = isWriteAction && !wasInWrite
+      ? await internalWriteContext.run(true, next)
+      : await next();
+    if (!isAdminUiRequest() && !wasInWrite) {
       if (Array.isArray(result)) {
         for (const item of result) {
           mutateRecordToCodes(uid, item);
@@ -460,12 +470,12 @@ function registerDbLifecycles(strapi) {
     },
     afterFindOne(event) {
       const uid = event.model?.uid;
-      if (!uid || !event.result || isAdminUiRequest()) return;
+      if (!uid || !event.result || shouldPreserveLabels()) return;
       mutateRecordToCodes(uid, event.result);
     },
     afterFindMany(event) {
       const uid = event.model?.uid;
-      if (!uid || !Array.isArray(event.result) || isAdminUiRequest()) return;
+      if (!uid || !Array.isArray(event.result) || shouldPreserveLabels()) return;
       for (const row of event.result) {
         mutateRecordToCodes(uid, row);
       }

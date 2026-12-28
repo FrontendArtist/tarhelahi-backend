@@ -106,3 +106,13 @@ test('سبد مختلط با شناسه یکسان ۱ برای دوره و مح�
   ]);
   expect(generalResult.itemDiscounts.reduce((s, row) => s + row.discountAmount, 0)).toBe(30);
 });
+
+test('کد تخفیف با ظرفیت تمام‌شده COUPON_EXHAUSTED و کد غیرفعال COUPON_INVALID برمی‌گرداند (H05)', async () => {
+  const exhausted = await service({ maxUsage: 1, usedCount: 1 }).validateAndCalculate('CART', items);
+  expect(exhausted.valid).toBe(false);
+  expect(exhausted.reason).toBe('COUPON_EXHAUSTED');
+
+  const inactive = await service({ isActive: false }).validateAndCalculate('CART', items);
+  expect(inactive.valid).toBe(false);
+  expect(inactive.reason).toBe('COUPON_INVALID');
+});

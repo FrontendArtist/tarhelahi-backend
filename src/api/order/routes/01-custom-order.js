@@ -1,7 +1,7 @@
 'use strict';
 
 /**
- * Custom routes for Order API (Excel Export, Revenue Analytics & Bulk Settlement)
+ * Custom routes for Order API (Revenue Analytics & Bulk Settlement)
  */
 
 module.exports = {
@@ -16,16 +16,6 @@ module.exports = {
     },
     {
       method: 'GET',
-      path: '/orders/export-excel',
-      handler: 'order.exportExcel',
-      config: {
-        auth: { scope: [] },
-        policies: ['global::is-admin-or-api-token'],
-        middlewares: [],
-      },
-    },
-    {
-      method: 'GET',
       path: '/orders/revenue-stats',
       handler: 'order.revenueStats',
       config: {
@@ -36,10 +26,10 @@ module.exports = {
     },
     {
       method: 'POST',
-      path: '/orders/sync-excel',
-      handler: 'order.syncExcel',
+      path: '/orders/:id/recover-delivery',
+      handler: 'order.recoverDelivery',
       config: {
-        auth: { scope: [] },
+        auth: { scope: ['api::order.order.update'] },
         policies: ['global::is-admin-or-api-token'],
         middlewares: [],
       },

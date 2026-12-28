@@ -55,6 +55,21 @@ describe('financial review API authorization and translation', () => {
       expect(route.config.auth).not.toBe(false);
     }
   });
+  test('search applies exact local attempt identifiers before case pagination', async () => {
+    const cases = { findMany: jest.fn().mockResolvedValue([]), count: jest.fn().mockResolvedValue(0) };
+    const attempts = { findMany: jest.fn().mockResolvedValue([{ resNum: 'TR-1', topUpRequestId: 'top-1' }]) };
+    const strapi = { db: { query: uid => uid.includes('gateway-payment-attempt') ? attempts : cases } };
+    const ctx = context(); ctx.query = { search: '۰۰۱۲۳', page: 2, pageSize: 10, status: 'open' };
+    await factory({ strapi }).find(ctx);
+    expect(attempts.findMany).toHaveBeenCalledWith({
+      where: { $or: [{ refNum: '00123' }, { rrn: '00123' }] }, select: ['resNum', 'topUpRequestId'],
+    });
+    const where = { status: 'open', $or: [
+      { clientReferenceCode: '00123' }, { clientReferenceCode: 'TR-1', topUpRequestId: 'top-1' },
+    ] };
+    expect(cases.findMany).toHaveBeenCalledWith(expect.objectContaining({ where, offset: 10, limit: 10 }));
+    expect(cases.count).toHaveBeenCalledWith({ where });
+  });
   test('list refreshes closed legacy status from ByeMoney', async () => {
     const stale = { caseId: 'case-1', status: 'resolved', outcomeCode: 'MANUAL_REFUND',
       resolutionTopUpStatus: 'Pending', manualRefundReference: 'refund-1' };
@@ -175,6 +190,64 @@ describe('financial review API authorization and translation', () => {
     for (const review of blocked)
       await expect(renderDetail({ ...verified, review })).resolves.toMatchObject({ canCloseExceptional: false });
     await expect(renderDetail({ ...verified, topUpStatus: 'Pending' })).resolves.toMatchObject({ canCloseExceptional: false });
+  });
+
+  test('excludeReasonCode فقط با مقدار مجاز اعمال می‌شود و reasonCode صریح مقدم است', async () => {
+    const cases = { findMany: jest.fn().mockResolvedValue([]), count: jest.fn().mockResolvedValue(0) };
+    const strapi = { db: { query: () => cases } };
+    const controller = factory({ strapi });
+
+    const excludedCtx = context();
+    excludedCtx.query = { status: 'open', excludeReasonCode: 'NO_CALLBACK' };
+    await controller.find(excludedCtx);
+    expect(cases.findMany).toHaveBeenLastCalledWith(expect.objectContaining({
+      where: { status: 'open', reasonCode: { $ne: 'NO_CALLBACK' } },
+    }));
+    expect(cases.count).toHaveBeenNthCalledWith(1, {
+      where: { status: 'open', reasonCode: { $ne: 'NO_CALLBACK' } },
+    });
+
+    const invalidCtx = context();
+    invalidCtx.query = { excludeReasonCode: 'UNKNOWN_REASON' };
+    await controller.find(invalidCtx);
+    expect(cases.findMany).toHaveBeenLastCalledWith(expect.objectContaining({ where: {} }));
+
+    const explicitCtx = context();
+    explicitCtx.query = { reasonCode: 'NO_CALLBACK', excludeReasonCode: 'NO_CALLBACK' };
+    await controller.find(explicitCtx);
+    expect(cases.findMany).toHaveBeenLastCalledWith(expect.objectContaining({
+      where: { reasonCode: 'NO_CALLBACK' },
+    }));
+  });
+
+  test('فهرست تعداد پرونده‌های هر تب را با توجه به فیلتر علت و جستجو برمی‌گرداند', async () => {
+    const count = jest.fn()
+      .mockResolvedValueOnce(5) // where
+      .mockResolvedValueOnce(3) // action
+      .mockResolvedValueOnce(12) // resolved
+      .mockResolvedValueOnce(25); // all
+    const strapi = { db: { query: () => ({ findMany: jest.fn().mockResolvedValue([]), count }) } };
+    const ctx = context();
+    ctx.query = { status: 'open', excludeReasonCode: 'NO_CALLBACK' };
+
+    await factory({ strapi }).find(ctx);
+
+    expect(ctx.body.counts).toEqual({ action: 3, resolved: 12, all: 25 });
+    expect(count).toHaveBeenCalledWith({ where: { status: 'open', reasonCode: { $ne: 'NO_CALLBACK' } } });
+    expect(count).toHaveBeenCalledWith({ where: { status: 'resolved' } });
+    expect(count).toHaveBeenCalledWith({ where: {} });
+
+    count.mockReset();
+    count.mockResolvedValueOnce(2).mockResolvedValueOnce(2).mockResolvedValueOnce(4).mockResolvedValueOnce(6);
+    const reasonCtx = context();
+    reasonCtx.query = { status: 'open', reasonCode: 'BANK_CONFLICT' };
+
+    await factory({ strapi }).find(reasonCtx);
+
+    expect(reasonCtx.body.counts).toEqual({ action: 2, resolved: 4, all: 6 });
+    expect(count).toHaveBeenCalledWith({ where: { status: 'open', reasonCode: 'BANK_CONFLICT' } });
+    expect(count).toHaveBeenCalledWith({ where: { status: 'resolved', reasonCode: 'BANK_CONFLICT' } });
+    expect(count).toHaveBeenCalledWith({ where: { reasonCode: 'BANK_CONFLICT' } });
   });
 
   test('خطای ۴۰۹ یا ۴۲۲ سرویس مالی با همان وضعیت به پنل برمی‌گردد', async () => {

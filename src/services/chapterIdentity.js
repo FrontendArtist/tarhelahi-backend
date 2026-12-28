@@ -2,6 +2,7 @@
 
 const { randomUUID } = require('node:crypto');
 const { errors } = require('@strapi/utils');
+const { COURSE_LOCK } = require('./courseAccessService');
 const COURSE_UID = 'api::course.course';
 const CHAPTER_UID = 'course-parts.chapter';
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
@@ -37,7 +38,7 @@ function normalizeChapters(chapters, existing = [], regenerate = false) {
 
 function documentMiddleware(strapi) {
   return async (context, next) => {
-    const actions = ['create', 'update', 'clone', 'publish', 'discardDraft'];
+    const actions = ['create', 'update', 'clone', 'publish', 'unpublish', 'discardDraft'];
     if (context.uid !== COURSE_UID || !actions.includes(context.action)) {
       return next();
     }
@@ -45,6 +46,13 @@ function documentMiddleware(strapi) {
       // دو نسخه UUID مشترک دارند؛ یکتایی میان اسناد با قفل تراکنشی کنترل می‌شود.
       await trx.raw('SELECT pg_advisory_xact_lock(?)', [IDENTITY_LOCK]);
       const params = context.params;
+      // Coordinate concurrent publish, unpublish, discardDraft, and update (including implicit publish)
+      // with course/chapter purchase on the same documentId.
+      // Lock order: IDENTITY_LOCK -> COURSE_LOCK (purchase never acquires IDENTITY_LOCK, so deadlock-free).
+      const lockActions = ['publish', 'unpublish', 'discardDraft', 'update'];
+      if (lockActions.includes(context.action) && params?.documentId) {
+        await trx.raw('SELECT pg_advisory_xact_lock(?, hashtext(?))', [COURSE_LOCK, params.documentId]);
+      }
       let existing = [];
       if (params.documentId && ['update', 'clone'].includes(context.action)) {
         const source = await strapi.db.query(COURSE_UID).findOne({

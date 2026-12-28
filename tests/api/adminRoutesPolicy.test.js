@@ -8,9 +8,7 @@ const visitorStatRoutes = require('../../src/api/visitor-stat/routes/visitor-sta
 describe('Admin Routes Policy & HF18 Lockdown', () => {
   test('order admin routes and visitor-stat/stats require auth and global::is-admin-or-api-token', () => {
     const protectedOrderPaths = [
-      '/orders/export-excel',
       '/orders/revenue-stats',
-      '/orders/sync-excel',
       '/orders/bulk-settle',
     ];
 

@@ -113,11 +113,11 @@ async function prepare(strapi, input) {
   }
 
   if (gate.fingerprint && !stored && gate.callsPostex) {
-    const totalIrr = Number(await pricing.quoteShippingIrr(strapi, gate));
-    if (!Number.isSafeInteger(totalIrr) || totalIrr < 0) {
+    const outcome = await pricing.quoteShippingOutcome(strapi, gate);
+    if (!shipping.isValidPostexOutcome(outcome)) {
       shipping.throwShippingConflict({
         reason: shipping.CARRIER_UNAVAILABLE,
-        diagnostic: 'مبلغ برآورد ارسال معتبر نیست.',
+        diagnostic: 'نتیجهٔ استعلام ارسال معتبر نیست.',
         strapi,
         userId: gate.userId || input.buyerExternalUserId,
         productIds: (gate.rows || []).map((row) => row.externalId).filter(Boolean),
@@ -125,7 +125,7 @@ async function prepare(strapi, input) {
         originId: gate.originId ?? null,
       });
     }
-    gate.quotedTotalIrr = totalIrr;
+    gate.postexOutcome = outcome;
   }
   return prepareInTransaction(strapi, input, items, gate, verifiedOriginIds);
 }
@@ -167,8 +167,9 @@ function prepareInTransaction(strapi, input, items, gate, verifiedOriginIds) {
     const snapshot = await pricing.quote(
       strapi, input, items, buyer, address,
       {
-        ...(gate.callsPostex ? { quotedTotalIrr: gate.quotedTotalIrr } : {}),
+        ...(gate.callsPostex ? { postexOutcome: gate.postexOutcome } : {}),
         ...(verifiedOriginIds ? { verifiedOriginIds } : {}),
+        requirePreparedOutcome: true,
       },
     );
     const reservation = await stock.reserve(strapi, trx, input.cartId, physicalItems);
@@ -273,7 +274,7 @@ async function transition(strapi, trx, cart, input, action) {
     where: { id: cart.id },
     data: { state: 'committed', purchaseIds: input.purchaseIds },
   });
-  await pruneCommittedItemsFromUserCartData(strapi, input.buyerExternalUserId, cart.snapshot?.items || []);
+  await pruneCommittedItemsFromUserCartData(strapi, input.buyerExternalUserId, cart.snapshot?.items || [], { trx });
   return { success: true };
 }
 

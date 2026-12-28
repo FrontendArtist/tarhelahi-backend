@@ -220,10 +220,7 @@ test('POST /orders/checkout بسته است (۴۱۰) و سفارشی ذخیره 
   assert.equal(saved, false);
 });
 test('خرید کالا با اسلاگ مشابه دوره، دسترسی دوره نمی‌دهد؛ خرید فصل معتبر دسترسی می‌دهد', async () => {
-  const excel = require('../src/api/order/services/excel-export');
-  const oldExcel = excel.generateAndSaveExcelReport;
   const oldStrapi = global.strapi;
-  excel.generateAndSaveExcelReport = async () => {};
   const lifecycle = require('../src/api/order/content-types/order/lifecycles');
   let updates = [];
   const order = { id: 1, stockDeducted: true, orderStatus: 'paid', user: { id: 5 },
@@ -248,5 +245,5 @@ test('خرید کالا با اسلاگ مشابه دوره، دسترسی دو�
     await lifecycle.afterUpdate({ result: { id: 1 } });
     assert.deepEqual(updates[0].data.data.enrolledChapters, [22]);
     await new Promise(resolve => setImmediate(resolve));
-  } finally { global.strapi = oldStrapi; excel.generateAndSaveExcelReport = oldExcel; }
+  } finally { global.strapi = oldStrapi; }
 });
