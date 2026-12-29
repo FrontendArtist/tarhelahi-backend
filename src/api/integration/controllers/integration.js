@@ -627,4 +627,56 @@ module.exports = {
     };
     return ctx.body;
   },
+
+  /**
+   * POST /api/integrations/byemoney/v1/shipping-origins/upsert
+   * Mirrors an active/configured ByeMoney shipping origin into Strapi's shipping_origins relation table
+   * so products in Strapi can reference newly created ByeMoney origins immediately.
+   */
+  async upsertShippingOrigin(ctx) {
+    const body = ctx.request.body || {};
+    const originId = typeof body.originId === 'string' ? body.originId.trim() : '';
+    const displayName = typeof body.displayName === 'string' ? body.displayName.trim() : '';
+    const cityExternalId = Number(body.cityExternalId);
+
+    if (
+      !originId
+      || originId.length > 50
+      || !/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(originId)
+      || !displayName
+      || displayName.length > 200
+      || !Number.isSafeInteger(cityExternalId)
+      || cityExternalId < 1
+    ) {
+      ctx.status = 400;
+      ctx.body = { code: 'ORIGIN_INVALID', error: 'اطلاعات مبدأ ارسال معتبر نیست.' };
+      return;
+    }
+
+    const city = await strapi.db.query('api::city.city').findOne({
+      where: { externalId: cityExternalId },
+    });
+    if (!city) {
+      ctx.status = 404;
+      ctx.body = { code: 'CITY_NOT_FOUND', error: 'شهر انتخاب‌شده در استرپی یافت نشد.' };
+      return;
+    }
+
+    const originQuery = strapi.db.query('api::shipping-origin.shipping-origin');
+    const existing = await originQuery.findOne({ where: { originId } });
+    const data = { originId, displayName, city: city.id };
+    const saved = existing
+      ? await originQuery.update({ where: { id: existing.id }, data })
+      : await originQuery.create({ data });
+
+    ctx.status = existing ? 200 : 201;
+    ctx.body = {
+      success: true,
+      created: !existing,
+      originId: saved.originId,
+      displayName: saved.displayName,
+      cityExternalId,
+      documentId: saved.documentId || null,
+    };
+  },
 };

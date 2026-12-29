@@ -117,5 +117,14 @@ module.exports = {
         policies: ['global::is-service-authenticated'],
       },
     },
+    {
+      method: 'POST',
+      path: '/integrations/byemoney/v1/shipping-origins/upsert',
+      handler: 'integration.upsertShippingOrigin',
+      config: {
+        auth: false,
+        policies: ['global::is-service-authenticated'],
+      },
+    },
   ],
 };
