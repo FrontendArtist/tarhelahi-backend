@@ -154,12 +154,69 @@ function normalizeSupplyCostCurrency(data) {
   }
 }
 
+const INVALID_COVER_CROP_MESSAGE = 'مختصات برش تصویر کاور نامعتبر است.';
+
+function roundCropValue(value) {
+  return Math.round(value * 100) / 100;
+}
+
+function sanitizeCoverCrop(data) {
+  if (!data || !Object.prototype.hasOwnProperty.call(data, 'coverCrop')) return;
+  const raw = data.coverCrop;
+  if (raw == null || raw === '') {
+    data.coverCrop = null;
+    return;
+  }
+  if (typeof raw !== 'object' || Array.isArray(raw)) {
+    throw new errors.ValidationError(INVALID_COVER_CROP_MESSAGE);
+  }
+  const x = Number(raw.x);
+  const y = Number(raw.y);
+  const width = Number(raw.width);
+  const height = Number(raw.height);
+  if (
+    !Number.isFinite(x) ||
+    !Number.isFinite(y) ||
+    !Number.isFinite(width) ||
+    !Number.isFinite(height) ||
+    x < 0 ||
+    x > 100 ||
+    y < 0 ||
+    y > 100 ||
+    width <= 0 ||
+    width > 100 ||
+    height <= 0 ||
+    height > 100 ||
+    x + width > 100.5 ||
+    y + height > 100.5
+  ) {
+    throw new errors.ValidationError(INVALID_COVER_CROP_MESSAGE);
+  }
+
+  let imageId = null;
+  if (raw.imageId != null && raw.imageId !== '') {
+    const parsedId = Number(raw.imageId);
+    if (Number.isInteger(parsedId) && parsedId > 0) {
+      imageId = parsedId;
+    }
+  }
+
+  data.coverCrop = {
+    x: roundCropValue(x),
+    y: roundCropValue(y),
+    width: roundCropValue(width),
+    height: roundCropValue(height),
+    imageId,
+  };
+}
+
 module.exports = {
   async beforeCreate(event) {
     const data = event?.params?.data;
     if (!data || typeof data !== 'object') {
       throw new errors.ValidationError(EMPTY_ORIGIN_MESSAGE);
     }
+    sanitizeCoverCrop(data);
     assertVariantSalePrices(data, { requirePrice: true });
     hydrateParentPurchasePriceFromVariants(data);
     requirePurchasePrice(data);
@@ -178,6 +235,7 @@ module.exports = {
   async beforeUpdate(event) {
     const data = event?.params?.data;
     if (!data || typeof data !== 'object') return;
+    sanitizeCoverCrop(data);
     assertVariantSalePrices(data);
     hydrateParentPurchasePriceFromVariants(data);
     if (Object.prototype.hasOwnProperty.call(data, 'purchasePrice')) {
