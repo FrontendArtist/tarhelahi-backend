@@ -340,8 +340,10 @@ describe('byeMoneyGeographySync (SHIP-GEO-02 / I20)', () => {
   it('disables Postex sync and hardcoded Tabriz creation when LOCALITY_AUTHORITY=byemoney', async () => {
     const { strapi, cities } = createInMemoryStrapi();
 
-    await expect(postexLocality.syncFromPostex(strapi, { env: BASE_ENV, apiKey: 'postex-key' }))
+    const postexFetch = jest.fn();
+    await expect(postexLocality.syncFromPostex(strapi, { env: BASE_ENV, apiKey: 'postex-key', fetchImpl: postexFetch }))
       .rejects.toMatchObject({ code: 'LOCALITY_POSTEX_DISABLED', status: 409 });
+    expect(postexFetch).not.toHaveBeenCalled();
 
     const fetchImpl = jest.fn(async () => ({
       ok: false,
@@ -350,11 +352,31 @@ describe('byeMoneyGeographySync (SHIP-GEO-02 / I20)', () => {
     }));
     await expect(postexLocality.ensureLocalityBootstrap(strapi, { env: BASE_ENV, fetchImpl }))
       .rejects.toMatchObject({ code: 'GEOGRAPHY_DATASET_EMPTY', status: 409 });
+    expect(fetchImpl).toHaveBeenCalledTimes(1);
+    expect(fetchImpl.mock.calls[0][0]).toBe(`${BASE_ENV.BYEMONEY_API_URL}/api/integrations/geography/v1/dataset`);
     expect(cities.size).toBe(0);
 
     const origin = await shippingOrigins.ensureDefaultOrigin(strapi, { env: BASE_ENV });
     expect(origin).toBeNull();
     expect(cities.size).toBe(0);
     expect(strapi.log.warn).toHaveBeenCalled();
+  });
+
+  it('bootstraps exclusively from ByeMoney and does not fetch again once seeded', async () => {
+    const { strapi, provinces, cities } = createInMemoryStrapi();
+    const fetchImpl = jest.fn(async () => ({
+      ok: true,
+      json: async () => makeI20Dataset(),
+    }));
+    const overrides = { env: BASE_ENV, apiKey: 'postex-key', fetchImpl };
+
+    await expect(postexLocality.ensureLocalityBootstrap(strapi, overrides))
+      .resolves.toMatchObject({ applied: true });
+    expect(provinces.size).toBe(2);
+    expect(cities.size).toBe(3);
+    await expect(postexLocality.ensureLocalityBootstrap(strapi, overrides))
+      .resolves.toMatchObject({ skipped: true, reason: 'ALREADY_SEEDED' });
+    expect(fetchImpl).toHaveBeenCalledTimes(1);
+    expect(fetchImpl.mock.calls[0][0]).toBe(`${BASE_ENV.BYEMONEY_API_URL}/api/integrations/geography/v1/dataset`);
   });
 });

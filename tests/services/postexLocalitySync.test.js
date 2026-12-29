@@ -57,6 +57,7 @@ describe('postexLocalitySync', () => {
     }));
 
     const result = await postexLocality.syncFromPostex(strapi, {
+      env: { LOCALITY_AUTHORITY: 'postex' },
       apiKey: 'test-key',
       fetchImpl,
     });
@@ -175,6 +176,7 @@ describe('postexLocalitySync', () => {
     }));
 
     await postexLocality.ensureLocalityBootstrap(strapi, {
+      env: { LOCALITY_AUTHORITY: 'postex' },
       apiKey: 'test-key',
       fetchImpl,
     });
