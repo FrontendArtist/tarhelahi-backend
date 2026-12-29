@@ -91,6 +91,10 @@
         "audios"
       ]
     },
+    "coverCrop": {
+      "type": "json",
+      "required": false
+    },
     "stock": {
       "type": "integer",
       "default": 0
