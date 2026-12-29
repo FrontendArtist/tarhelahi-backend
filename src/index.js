@@ -8,6 +8,15 @@ module.exports = {
    * The register hook runs before the application is fully initialized.
    */
   register({ strapi }) {
+    // جلوگیری از قفل ماندن فایل‌های موقت آپلود در ویندوز (EBUSY: unlink optimized-*)
+    // و جلوگیری از اشغال ۵۰ مگابایت رم اضافی در کش libvips
+    try {
+      const sharp = require('sharp');
+      sharp.cache(false);
+    } catch {
+      // اگر sharp در محیطی نصب نباشد، بدون خطا عبور می‌کنیم
+    }
+
     strapi.documents.use(require('./services/productVariantIdentity').documentMiddleware(strapi));
     strapi.documents.use(require('./services/physicalStockMiddleware').documentMiddleware(strapi));
     strapi.documents.use(require('./services/chapterIdentity').documentMiddleware(strapi));
