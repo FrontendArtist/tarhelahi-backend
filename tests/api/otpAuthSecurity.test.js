@@ -38,7 +38,7 @@ describe('OTP Auth, PhoneUtils, SMS Service Security (M3, M4, M5, M11)', () => {
     process.env.NODE_ENV = 'production';
     delete process.env.SMSIR_API_KEY;
 
-    await expect(smsService.sendOtp('09121112233', '123456')).rejects.toThrow(/production/i);
+    await expect(smsService.sendOtp('09121112233', '1234')).rejects.toThrow(/production/i);
     await expect(smsService.sendDirectSms('09121112233', 'hello')).rejects.toThrow(/production/i);
   });
 
@@ -80,12 +80,16 @@ describe('OTP Auth, PhoneUtils, SMS Service Security (M3, M4, M5, M11)', () => {
     global.strapi = mockStrapi;
 
     // 1. Send OTP
+    const sendOtpSpy = jest.spyOn(smsService, 'sendOtp');
     const sendCtx = {
       request: { body: { phoneNumber: '09123456789' } },
       send: jest.fn((body) => body),
       forbidden: jest.fn(),
     };
-    await otpController.send(sendCtx);
+    const sendRes = await otpController.send(sendCtx);
+    expect(sendOtpSpy).toHaveBeenCalledWith('09123456789', expect.stringMatching(/^\d{4}$/));
+    expect(sendRes.resendCooldownSeconds).toBe(60);
+    expect(sendRes.expiresInSeconds).toBe(120);
     expect(userRecord.otpCode).toMatch(/^hmac:[a-f0-9]{64}$/);
     expect(userRecord.otpAttempts).toBe(0);
 
@@ -96,13 +100,15 @@ describe('OTP Auth, PhoneUtils, SMS Service Security (M3, M4, M5, M11)', () => {
       forbidden: jest.fn(),
       status: 200,
     };
-    await otpController.send(resendCtx);
+    const resendRes = await otpController.send(resendCtx);
     expect(resendCtx.status).toBe(429);
+    expect(resendRes.error.retryAfterSeconds).toBeGreaterThan(0);
+    expect(resendRes.error.retryAfterSeconds).toBeLessThanOrEqual(60);
 
     // 3. Five wrong verify attempts invalidate the OTP
     for (let i = 1; i <= 5; i++) {
       const badVerifyCtx = {
-        request: { body: { phoneNumber: '09123456789', otpCode: '000000' } },
+        request: { body: { phoneNumber: '09123456789', otpCode: '0000' } },
         send: jest.fn(),
         forbidden: jest.fn(),
       };
@@ -115,7 +121,7 @@ describe('OTP Auth, PhoneUtils, SMS Service Security (M3, M4, M5, M11)', () => {
     // 4. Blocked user is rejected on verify (M5) and send
     userRecord.blocked = true;
     const blockedVerifyCtx = {
-      request: { body: { phoneNumber: '09123456789', otpCode: '123456' } },
+      request: { body: { phoneNumber: '09123456789', otpCode: '1234' } },
       send: jest.fn(),
       forbidden: jest.fn((msg) => ({ status: 403, msg })),
     };

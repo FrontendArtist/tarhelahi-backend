@@ -13,7 +13,7 @@ const OTP_MAX_ATTEMPTS = 5;
 const OTP_RESEND_COOLDOWN_MS = Number(process.env.OTP_RESEND_COOLDOWN_MS) || 60 * 1000;
 
 function generateOtpCode() {
-  return String(crypto.randomInt(100000, 1000000));
+  return String(crypto.randomInt(1000, 10000));
 }
 
 function getOtpSecret() {
@@ -199,6 +199,7 @@ module.exports = {
             status: 429,
             name: 'TooManyRequestsError',
             message: `لطفاً ${waitSeconds} ثانیه دیگر برای ارسال مجدد کد صبر کنید.`,
+            retryAfterSeconds: waitSeconds,
           },
         });
       }
@@ -279,7 +280,12 @@ module.exports = {
       }
     }
 
-    return ctx.send({ message: 'کد تایید با موفقیت ارسال شد.', formattedPhone: targetPhoneNumber });
+    return ctx.send({
+      message: 'کد تایید با موفقیت ارسال شد.',
+      formattedPhone: targetPhoneNumber,
+      resendCooldownSeconds: Math.ceil(OTP_RESEND_COOLDOWN_MS / 1000),
+      expiresInSeconds: Math.ceil(OTP_TTL_MS / 1000),
+    });
   },
 
   // 3. منطق تایید کد یکبار مصرف (OTP)
