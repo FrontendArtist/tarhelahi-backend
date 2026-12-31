@@ -15,17 +15,21 @@ function result(purchaseId, httpStatus, status, message) {
 }
 
 async function confirmChapter(strapi, payload) {
-  const purchaseId = payload.purchaseId || payload.dealId;
-  const buyerId = payload.buyerExternalUserId || payload.strapiUserId;
-  const chapterId = payload.item?.externalId;
-  const parentId = payload.item?.parentExternalId;
+  const rawPurchaseId = payload.purchaseId || payload.dealId;
+  const rawBuyerId = payload.buyerExternalUserId || payload.strapiUserId;
+  const rawChapterId = payload.item?.externalId;
+  const rawParentId = payload.item?.parentExternalId;
   if (
-    [purchaseId, buyerId, chapterId, parentId].some(
+    [rawPurchaseId, rawBuyerId, rawChapterId, rawParentId].some(
       (value) => typeof value !== 'string' || !value.trim(),
     )
   ) {
-    return result(purchaseId || '', 400, 'error', 'شناسهٔ خرید، خریدار، فصل و والد الزامی است.');
+    return result(typeof rawPurchaseId === 'string' ? rawPurchaseId.trim() : '', 400, 'error', 'شناسهٔ خرید، خریدار، فصل و والد الزامی است.');
   }
+  const purchaseId = rawPurchaseId.trim();
+  const buyerId = rawBuyerId.trim();
+  const chapterId = rawChapterId.trim();
+  const parentId = rawParentId.trim();
 
   return strapi.db.transaction(async ({ trx }) => {
     // ترتیب قفل‌ها با commit سبد یکسان است تا وبهوک و سبد یکدیگر را متوقف نکنند.

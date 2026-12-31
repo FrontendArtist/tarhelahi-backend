@@ -850,6 +850,51 @@ describe('ByeMoney Purchase Confirmation Webhook', () => {
         },
       });
     });
+
+    it('should trim whitespace from chapter purchase identifiers before locking and logging', async () => {
+      const trxRaw = jest.fn().mockResolvedValue({});
+      mockStrapi.db.transaction = jest.fn((cb) => cb({ trx: { raw: trxRaw } }));
+      mockDbQueries['api::byemoney-purchase-log.byemoney-purchase-log'].findOne.mockResolvedValue(null);
+      mockDbQueries['plugin::users-permissions.user'].findOne.mockResolvedValue({
+        id: 77,
+        documentId: 'usr_doc_ch',
+        enrolledChapters: [],
+        enrolledChapterIntegrationIds: [],
+      });
+      mockDbQueries['api::course.course'].findOne.mockResolvedValue({
+        id: 12,
+        documentId: 'crs_doc_ch',
+        publishedAt: new Date(),
+        chapters: [{ id: 34, integrationId: 'ch-uuid-1' }],
+      });
+      mockDbQueries['plugin::users-permissions.user'].update.mockResolvedValue({});
+      mockDbQueries['api::byemoney-purchase-log.byemoney-purchase-log'].create.mockResolvedValue({});
+
+      const result = await byeMoneyPurchaseService.confirmPurchase(
+        {
+          purchaseId: '  pur-trim-1  ',
+          buyerExternalUserId: '  usr_doc_ch  ',
+          item: {
+            type: 'course_chapter',
+            externalId: '  ch-uuid-1  ',
+            parentExternalId: '  crs_doc_ch  ',
+          },
+        },
+        { strapiInstance: mockStrapi }
+      );
+
+      expect(result.httpStatus).toBe(200);
+      expect(result.response.purchaseId).toBe('pur-trim-1');
+      expect(trxRaw).toHaveBeenCalledWith('SELECT pg_advisory_xact_lock(?, hashtext(?))', [1869767800, 'pur-trim-1']);
+      expect(mockDbQueries['api::byemoney-purchase-log.byemoney-purchase-log'].create).toHaveBeenCalledWith({
+        data: expect.objectContaining({
+          purchaseId: 'pur-trim-1',
+          strapiUserId: 'usr_doc_ch',
+          chapterExternalId: 'ch-uuid-1',
+          parentExternalId: 'crs_doc_ch',
+        }),
+      });
+    });
   });
 });
 
