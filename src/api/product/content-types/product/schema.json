@@ -158,6 +158,10 @@
     "effectivePrice": {
       "type": "decimal",
       "default": 0
+    },
+    "lastEditedBy": {
+      "type": "string",
+      "private": true
     }
   }
 }

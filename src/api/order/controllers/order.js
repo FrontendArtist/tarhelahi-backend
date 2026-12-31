@@ -13,6 +13,12 @@ const { syncUserPurchases } = require('../services/order-delivery');
 const canManageOrders = ctx => ctx.state?.auth?.strategy?.name === 'api-token' ||
   ctx.state?.user?.role?.type === 'administrator';
 
+function formatAdminActorName(user) {
+  if (!user || typeof user !== 'object') return null;
+  const fullName = [user.firstName, user.lastName].filter(Boolean).join(' ').trim();
+  return fullName || user.username || user.email || (user.id != null ? String(user.id) : null);
+}
+
 const KNOWN_DELIVERY_ERROR_CODES = new Set([
   'COURSE_NOT_FOUND',
   'INVALID_COURSE_ITEM',
@@ -81,6 +87,11 @@ module.exports = createCoreController('api::order.order', ({ strapi }) => ({
 
   async update(ctx) {
     if (!canManageOrders(ctx)) return ctx.forbidden('تغییر مستقیم سفارش برای کاربر مجاز نیست.');
+    const editorName = ctx.state?.user ? formatAdminActorName(ctx.state.user) : null;
+    const bodyData = ctx.request?.body?.data;
+    if (editorName && bodyData && typeof bodyData === 'object' && !Array.isArray(bodyData)) {
+      bodyData.lastEditedBy = editorName;
+    }
     return stockResponse(ctx, () => super.update(ctx));
   },
 

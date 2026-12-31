@@ -91,6 +91,12 @@ function applyOriginEnrichmentToResponse(response, snapshot) {
     return response;
 }
 
+function formatAdminActorName(user) {
+    if (!user || typeof user !== 'object') return null;
+    const fullName = [user.firstName, user.lastName].filter(Boolean).join(' ').trim();
+    return fullName || user.username || user.email || (user.id != null ? String(user.id) : null);
+}
+
 function stripPrivateSupplyCost(data) {
     if (!data || typeof data !== 'object') return { publicData: data, supplyCost: null };
     const { purchasePrice, purchasePriceCurrency, ...rest } = data;
@@ -242,6 +248,7 @@ module.exports = createCoreController(PRODUCT_UID, ({ strapi }) => ({
         const dataWithCost = restorePrivateSupplyCost(sanitizedInput, supplyCost);
 
         const { publishedAt: _strippedPub, ...createData } = dataWithCost;
+        const editorName = formatAdminActorName(ctx.state?.user);
         let entry;
         try {
             entry = await withVerifiedOriginScope(async () => {
@@ -253,7 +260,10 @@ module.exports = createCoreController(PRODUCT_UID, ({ strapi }) => ({
                 }
                 let created = await strapi.documents(PRODUCT_UID).create({
                     ...sanitizedQuery,
-                    data: createData,
+                    data: {
+                        ...createData,
+                        ...(editorName ? { lastEditedBy: editorName } : {}),
+                    },
                 });
 
                 if (rawData.publishedAt) {
@@ -333,6 +343,9 @@ module.exports = createCoreController(PRODUCT_UID, ({ strapi }) => ({
         if (raw.purchasePriceCurrency !== undefined) {
             data.purchasePriceCurrency = raw.purchasePriceCurrency;
         }
+        if (raw.lastEditedBy !== undefined) {
+            data.lastEditedBy = raw.lastEditedBy;
+        }
         if (Array.isArray(data.variants) && Array.isArray(raw.variants)) {
             const byUuid = new Map();
             const byId = new Map();
@@ -374,6 +387,10 @@ module.exports = createCoreController(PRODUCT_UID, ({ strapi }) => ({
             const hasPublishedAt = Object.prototype.hasOwnProperty.call(data, 'publishedAt');
             const requestedPublishedAt = data.publishedAt;
             const { publishedAt: _strippedPub, ...otherData } = dataWithCost;
+            const editorName = formatAdminActorName(ctx.state?.user);
+            if (editorName && (Object.keys(otherData).length > 0 || hasPublishedAt)) {
+                otherData.lastEditedBy = editorName;
+            }
 
             let entry = null;
             try {

@@ -1444,6 +1444,7 @@ export interface ApiOrderOrder extends Struct.CollectionTypeSchema {
     items: Schema.Attribute.DynamicZone<
       ['order.product-order-item', 'order.course-order-item']
     >;
+    lastEditedBy: Schema.Attribute.String;
     locale: Schema.Attribute.String & Schema.Attribute.Private;
     localizations: Schema.Attribute.Relation<'oneToMany', 'api::order.order'> &
       Schema.Attribute.Private;
@@ -1608,6 +1609,7 @@ export interface ApiProductProduct extends Struct.CollectionTypeSchema {
     inStock: Schema.Attribute.Boolean & Schema.Attribute.DefaultTo<true>;
     isAvailable: Schema.Attribute.Boolean & Schema.Attribute.DefaultTo<true>;
     isFragile: Schema.Attribute.Boolean & Schema.Attribute.DefaultTo<false>;
+    lastEditedBy: Schema.Attribute.String & Schema.Attribute.Private;
     locale: Schema.Attribute.String & Schema.Attribute.Private;
     localizations: Schema.Attribute.Relation<
       'oneToMany',
