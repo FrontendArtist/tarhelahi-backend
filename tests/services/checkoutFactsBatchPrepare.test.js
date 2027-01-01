@@ -1,10 +1,5 @@
 'use strict';
 
-jest.mock('../../src/services/postexShippingQuote', () => ({
-  isConfigured: jest.fn(() => { throw new Error('Postex must NOT be called in batch-facts-v1'); }),
-  quoteParcelCostIrr: jest.fn(() => { throw new Error('Postex must NOT be called in batch-facts-v1'); }),
-}));
-
 jest.mock('../../src/services/byeMoneyShippingOrigins', () => ({
   isByeMoneyAuthority: jest.fn(() => { throw new Error('byeMoneyShippingOrigins must NOT be called in batch-facts-v1'); }),
   assertOriginIdsActiveInByeMoney: jest.fn(() => { throw new Error('byeMoneyShippingOrigins must NOT be called in batch-facts-v1'); }),

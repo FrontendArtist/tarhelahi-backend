@@ -72,16 +72,13 @@ module.exports = {
 
     require('./services/productViewCounter').startFlushTimer(strapi);
 
-    // فقط اثرانگشت؛ کلید و نشانی خام لاگ نمی‌شوند و مسیر HTTP ندارند.
-    require('./services/postexShippingQuote').logConfigFingerprint(strapi);
-
     try {
-      const postexLocality = require('./services/postexLocalitySync');
+      const { ensureLocalityBootstrapFromByeMoney } = require('./services/byeMoneyGeographySync');
       const { ensureDefaultOrigin } = require('./services/shippingOrigins');
       const { ensureShippingCmLabels } = require('./services/shippingCmLabels');
       const { syncShippingSettingRate } = require('./services/byeMoneySettingsService');
       const { ensureCollectionType } = require('./services/shippingCollection');
-      await postexLocality.ensureLocalityBootstrap(strapi);
+      await ensureLocalityBootstrapFromByeMoney(strapi);
       await ensureDefaultOrigin(strapi);
       await syncShippingSettingRate(strapi);
       await ensureCollectionType(strapi);

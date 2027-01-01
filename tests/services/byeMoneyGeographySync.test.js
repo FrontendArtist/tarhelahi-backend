@@ -1,7 +1,6 @@
 'use strict';
 
 const geoSync = require('../../src/services/byeMoneyGeographySync');
-const postexLocality = require('../../src/services/postexLocalitySync');
 const shippingOrigins = require('../../src/services/shippingOrigins');
 const localities = require('../../src/services/localities');
 
@@ -161,10 +160,11 @@ describe('byeMoneyGeographySync (SHIP-GEO-02 / I20)', () => {
       .toBe('8ddb6d82eb427c62d54e2ae315aa56207c26636de99b583b2fb604e389bd9d2b');
   });
 
-  it('parses LOCALITY_AUTHORITY and rejects invalid values without silent fallback', () => {
-    expect(geoSync.getLocalityAuthority({})).toBe('postex');
+  it('parses LOCALITY_AUTHORITY and rejects retired or invalid values without silent fallback', () => {
+    expect(geoSync.getLocalityAuthority({})).toBe('byemoney');
     expect(geoSync.getLocalityAuthority({ LOCALITY_AUTHORITY: 'byemoney' })).toBe('byemoney');
-    expect(geoSync.getLocalityAuthority({ LOCALITY_AUTHORITY: 'postex' })).toBe('postex');
+    expect(() => geoSync.getLocalityAuthority({ LOCALITY_AUTHORITY: 'postex' }))
+      .toThrow(expect.objectContaining({ code: 'LOCALITY_CONFIG_INVALID', status: 503 }));
     expect(() => geoSync.getLocalityAuthority({ LOCALITY_AUTHORITY: 'unknown' }))
       .toThrow(expect.objectContaining({ code: 'LOCALITY_CONFIG_INVALID', status: 503 }));
   });
@@ -337,26 +337,21 @@ describe('byeMoneyGeographySync (SHIP-GEO-02 / I20)', () => {
     expect(writes.provinceUpdates).toHaveLength(0);
   });
 
-  it('disables Postex sync and hardcoded Tabriz creation when LOCALITY_AUTHORITY=byemoney', async () => {
+  it('skips hardcoded Tabriz creation when city is not synced from ByeMoney', async () => {
     const { strapi, cities } = createInMemoryStrapi();
-
-    const postexFetch = jest.fn();
-    await expect(postexLocality.syncFromPostex(strapi, { env: BASE_ENV, apiKey: 'postex-key', fetchImpl: postexFetch }))
-      .rejects.toMatchObject({ code: 'LOCALITY_POSTEX_DISABLED', status: 409 });
-    expect(postexFetch).not.toHaveBeenCalled();
 
     const fetchImpl = jest.fn(async () => ({
       ok: false,
       status: 409,
       json: async () => ({ errorCode: 'GEOGRAPHY_DATASET_EMPTY', message: 'empty' }),
     }));
-    await expect(postexLocality.ensureLocalityBootstrap(strapi, { env: BASE_ENV, fetchImpl }))
+    await expect(geoSync.ensureLocalityBootstrapFromByeMoney(strapi, { env: BASE_ENV, fetchImpl }))
       .rejects.toMatchObject({ code: 'GEOGRAPHY_DATASET_EMPTY', status: 409 });
     expect(fetchImpl).toHaveBeenCalledTimes(1);
     expect(fetchImpl.mock.calls[0][0]).toBe(`${BASE_ENV.BYEMONEY_API_URL}/api/integrations/geography/v1/dataset`);
     expect(cities.size).toBe(0);
 
-    const origin = await shippingOrigins.ensureDefaultOrigin(strapi, { env: BASE_ENV });
+    const origin = await shippingOrigins.ensureDefaultOrigin(strapi);
     expect(origin).toBeNull();
     expect(cities.size).toBe(0);
     expect(strapi.log.warn).toHaveBeenCalled();
@@ -368,14 +363,16 @@ describe('byeMoneyGeographySync (SHIP-GEO-02 / I20)', () => {
       ok: true,
       json: async () => makeI20Dataset(),
     }));
-    const overrides = { env: BASE_ENV, apiKey: 'postex-key', fetchImpl };
+    const overrides = { env: BASE_ENV, fetchImpl };
 
-    await expect(postexLocality.ensureLocalityBootstrap(strapi, overrides))
+    await expect(geoSync.ensureLocalityBootstrapFromByeMoney(strapi, overrides))
       .resolves.toMatchObject({ applied: true });
     expect(provinces.size).toBe(2);
     expect(cities.size).toBe(3);
-    await expect(postexLocality.ensureLocalityBootstrap(strapi, overrides))
+    await expect(geoSync.ensureLocalityBootstrapFromByeMoney(strapi, overrides))
       .resolves.toMatchObject({ skipped: true, reason: 'ALREADY_SEEDED' });
+    await expect(geoSync.ensureLocalityBootstrapFromByeMoney(strapi, { env: { LOCALITY_AUTHORITY: 'postex' }, fetchImpl }))
+      .rejects.toMatchObject({ code: 'LOCALITY_CONFIG_INVALID', status: 503 });
     expect(fetchImpl).toHaveBeenCalledTimes(1);
     expect(fetchImpl.mock.calls[0][0]).toBe(`${BASE_ENV.BYEMONEY_API_URL}/api/integrations/geography/v1/dataset`);
   });

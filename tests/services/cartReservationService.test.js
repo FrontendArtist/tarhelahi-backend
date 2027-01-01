@@ -26,7 +26,6 @@ jest.mock('../../src/services/byeMoneyPurchaseService', () => ({
 const stock = require('../../src/services/stockReservation');
 const chapterCatalog = require('../../src/services/chapterCatalog');
 const { confirmPurchase } = require('../../src/services/byeMoneyPurchaseService');
-const postexQuote = require('../../src/services/postexShippingQuote');
 const couponServiceFactory = require('../../src/api/coupon/services/coupon');
 const notificationServiceFactory = require('../../src/api/notification/services/notification');
 const reservationService = require('../../src/services/cartReservationService');
@@ -283,13 +282,10 @@ describe('cartReservationService (I17 / MO-03)', () => {
 
   beforeEach(() => {
     jest.clearAllMocks();
-    postexQuote.resetCityCacheForTests();
-    delete process.env.POSTEX_API_KEY;
   });
 
   afterEach(() => {
     global.fetch = originalFetch;
-    delete process.env.POSTEX_API_KEY;
   });
 
   test('routes single-origin + digital to Cart and multi-origin + digital to Batch with no private fields in preview', async () => {
@@ -450,58 +446,6 @@ describe('cartReservationService (I17 / MO-03)', () => {
     expect(ramsar.totals.shippingAmountInNoor).toBe(50);
     expect(ramsar.shippingRuleLabel).toBe('ارسال ثابت داخلی');
     expect(res.quote.totals.shippingAmountInNoor).toBe(50);
-  });
-
-  test('quotes Postex independently per origin outside lock and aborts on fingerprint drift without reserving or consuming coupon', async () => {
-    process.env.POSTEX_API_KEY = 'test-key';
-    const pTabriz = makeProduct('p-tabriz', ORIGIN_TABRIZ, { price: 100 });
-    const pRamsar = makeProduct('p-ramsar', ORIGIN_RAMSAR, { price: 100 });
-    stock.assertPublished.mockImplementation(async (_s, item) => (item.externalId === 'p-tabriz' ? pTabriz : pRamsar));
-
-    global.fetch = jest.fn(async (_url, opts) => {
-      const body = JSON.parse(opts.body);
-      const cost = body.from_city_code === 74 ? 200000 : 350000;
-      return { ok: true, text: async () => JSON.stringify({ total_cost: cost }) };
-    });
-
-    const { strapi, state } = makeDb({
-      coupons: [{ code: 'POSTEX10', discountType: 'percentage', discountValue: 10, appliesToAllProducts: true }],
-      settings: { costMode: 'postex', rialPerNoorForShipping: 10000 },
-    });
-
-    const prepared = await reservationService.prepare(strapi, {
-      reservationSetId: SET_ID,
-      buyerExternalUserId: 'buyer-doc-1',
-      items: [
-        { type: 'product', externalId: 'p-tabriz', quantity: 1 },
-        { type: 'product', externalId: 'p-ramsar', quantity: 1 },
-      ],
-      couponCode: 'POSTEX10',
-      expiresAtUtc: FUTURE_EXPIRY(),
-    });
-    expect(global.fetch).toHaveBeenCalledTimes(2);
-    expect(prepared.quote.totals.shippingAmountInNoor).toBe(55);
-    expect(prepared.details.map((d) => d.estimatedCarrierCostIrr)).toEqual([350000, 200000]);
-    expect(state.couponRows[0].usedCount).toBe(1);
-
-    // Drift during Postex quote -> rollback with zero reserve and zero coupon consume.
-    stock.reserve.mockClear();
-    global.fetch = jest.fn(async () => {
-      pTabriz.price = 999;
-      return { ok: true, text: async () => JSON.stringify({ total_cost: 200000 }) };
-    });
-    await expect(reservationService.prepare(strapi, {
-      reservationSetId: OTHER_SET_ID,
-      buyerExternalUserId: 'buyer-doc-1',
-      items: [
-        { type: 'product', externalId: 'p-tabriz', quantity: 1 },
-        { type: 'product', externalId: 'p-ramsar', quantity: 1 },
-      ],
-      couponCode: 'POSTEX10',
-      expiresAtUtc: FUTURE_EXPIRY(),
-    })).rejects.toMatchObject({ status: 409, code: 'BATCH_CONFLICT' });
-    expect(stock.reserve).not.toHaveBeenCalled();
-    expect(state.couponRows[0].usedCount).toBe(1);
   });
 
   test('handles prepare idempotency, check without coupon re-eval, commit after expiry, release once, and blocks legacy single-cart transition', async () => {
@@ -1051,136 +995,7 @@ describe('cartReservationService (I17 / MO-03)', () => {
     expect(state.buyerCartData).toEqual(initialCartData);
   });
 
-  test('HOTFIX-POSTEX-FALLBACK: multi-origin keeps successful origin quote while falling back only the failing origin', async () => {
-    process.env.POSTEX_API_KEY = 'test-key';
-    const pTabriz = makeProduct('p-tabriz', ORIGIN_TABRIZ, { price: 100 });
-    const pRamsar = makeProduct('p-ramsar', ORIGIN_RAMSAR, { price: 200 });
-    stock.assertPublished.mockImplementation(async (_s, item) => (item.externalId === 'p-tabriz' ? pTabriz : pRamsar));
-
-    global.fetch = jest.fn(async (_url, opts) => {
-      const body = JSON.parse(opts.body);
-      if (body.from_city_code === 74) {
-        return { ok: true, status: 200, text: async () => JSON.stringify({ total_cost: 250000 }) };
-      }
-      return { ok: false, status: 503, text: async () => '<html>Down</html>' };
-    });
-
-    const { strapi, state } = makeDb({
-      coupons: [{ code: 'FB10', discountType: 'fixed', discountValue: 10, appliesToAllProducts: true }],
-      settings: {
-        costMode: 'postex',
-        packagingMode: 'پستکس',
-        fixedAmountInNoor: '170000',
-        packagingAmountInNoor: '20000',
-        rialPerNoorForShipping: 10000,
-      },
-    });
-
-    const items = [
-      { type: 'product', externalId: 'p-tabriz', quantity: 1 },
-      { type: 'product', externalId: 'p-ramsar', quantity: 1 },
-    ];
-
-    const previewed = await reservationService.preview(strapi, {
-      buyerExternalUserId: 'buyer-doc-1',
-      items,
-      couponCode: 'FB10',
-    });
-    const prevTabriz = previewed.quote.groups.find((g) => g.groupKey === 'origin:tabriz');
-    const prevRamsar = previewed.quote.groups.find((g) => g.groupKey === 'origin:ramsar');
-    expect(prevTabriz.shippingRuleLabel).toBe('برآورد پستکس');
-    expect(prevTabriz.totals.shippingAmountInNoor).toBe(25);
-    expect(prevRamsar.shippingRuleLabel).toBe('نرخ ثابت جایگزین');
-    expect(prevRamsar.totals.shippingAmountInNoor).toBe(190000);
-
-    global.fetch.mockClear();
-    strapi.log.warn.mockClear();
-    stock.reserve.mockClear();
-
-    const prepared = await reservationService.prepare(strapi, {
-      reservationSetId: SET_ID,
-      buyerExternalUserId: 'buyer-doc-1',
-      items,
-      couponCode: 'FB10',
-      expiresAtUtc: FUTURE_EXPIRY(),
-    });
-    expect(global.fetch).toHaveBeenCalledTimes(2);
-    expect(strapi.log.warn).toHaveBeenCalledTimes(1);
-    expect(stock.reserve).toHaveBeenCalledTimes(2);
-    expect(state.couponRows[0].usedCount).toBe(1);
-
-    const prepTabriz = prepared.quote.groups.find((g) => g.groupKey === 'origin:tabriz');
-    const prepRamsar = prepared.quote.groups.find((g) => g.groupKey === 'origin:ramsar');
-    const detailTabriz = prepared.details.find((d) => d.groupKey === 'origin:tabriz');
-    const detailRamsar = prepared.details.find((d) => d.groupKey === 'origin:ramsar');
-
-    expect(prepTabriz.shippingRuleLabel).toBe('برآورد پستکس');
-    expect(prepTabriz.totals.shippingAmountInNoor).toBe(25);
-    expect(detailTabriz).toMatchObject({
-      packagingAmountInNoor: 0,
-      estimatedCarrierCostIrr: 250000,
-      requestPostexPackaging: true,
-    });
-
-    expect(prepRamsar.shippingRuleLabel).toBe('نرخ ثابت جایگزین');
-    expect(prepRamsar.totals.shippingAmountInNoor).toBe(190000);
-    expect(detailRamsar).toMatchObject({
-      packagingAmountInNoor: 20000,
-      estimatedCarrierCostIrr: null,
-      requestPostexPackaging: true,
-    });
-    expect(prepared.quote.totals.shippingAmountInNoor).toBe(190025);
-
-    // Retry same reservationSetId does not call Postex or consume coupon/stock again.
-    const replay = await reservationService.prepare(strapi, {
-      reservationSetId: SET_ID,
-      buyerExternalUserId: 'buyer-doc-1',
-      items,
-      couponCode: 'FB10',
-      expiresAtUtc: FUTURE_EXPIRY(),
-    });
-    expect(replay).toEqual(prepared);
-    expect(global.fetch).toHaveBeenCalledTimes(2);
-    expect(stock.reserve).toHaveBeenCalledTimes(2);
-    expect(state.couponRows[0].usedCount).toBe(1);
-  });
-
-  test('HOTFIX-POSTEX-FALLBACK: multi-origin returns 503 BATCH_UNAVAILABLE when fallback rate is invalid', async () => {
-    process.env.POSTEX_API_KEY = 'test-key';
-    const pTabriz = makeProduct('p-tabriz', ORIGIN_TABRIZ, { price: 100 });
-    const pRamsar = makeProduct('p-ramsar', ORIGIN_RAMSAR, { price: 200 });
-    stock.assertPublished.mockImplementation(async (_s, item) => (item.externalId === 'p-tabriz' ? pTabriz : pRamsar));
-    global.fetch = jest.fn(async () => ({ ok: false, status: 503, text: async () => '' }));
-
-    const { strapi, state } = makeDb({
-      coupons: [{ code: 'NOFB', discountType: 'fixed', discountValue: 10, appliesToAllProducts: true }],
-      settings: {
-        costMode: 'postex',
-        packagingMode: 'دستی',
-        fixedAmountInNoor: 0,
-        packagingAmountInNoor: 0,
-        rialPerNoorForShipping: 10000,
-      },
-    });
-
-    await expect(reservationService.prepare(strapi, {
-      reservationSetId: SET_ID,
-      buyerExternalUserId: 'buyer-doc-1',
-      items: [
-        { type: 'product', externalId: 'p-tabriz', quantity: 1 },
-        { type: 'product', externalId: 'p-ramsar', quantity: 1 },
-      ],
-      couponCode: 'NOFB',
-      expiresAtUtc: FUTURE_EXPIRY(),
-    })).rejects.toMatchObject({ status: 503, code: 'BATCH_UNAVAILABLE' });
-
-    expect(state.sets.size).toBe(0);
-    expect(stock.reserve).not.toHaveBeenCalled();
-    expect(state.couponRows[0].usedCount).toBe(0);
-  });
-
-  test('HOTFIX-POSTEX-FALLBACK: multi-origin refuses network call inside transaction when costMode flips to postex after gate', async () => {
-    process.env.POSTEX_API_KEY = 'test-key';
+  test('refuses direct Postex quoting in multi-origin prepare after Strapi retirement', async () => {
     const pTabriz = makeProduct('p-tabriz', ORIGIN_TABRIZ, { price: 100 });
     const pRamsar = makeProduct('p-ramsar', ORIGIN_RAMSAR, { price: 200 });
     stock.assertPublished.mockImplementation(async (_s, item) => (item.externalId === 'p-tabriz' ? pTabriz : pRamsar));
@@ -1196,11 +1011,9 @@ describe('cartReservationService (I17 / MO-03)', () => {
       settings.costMode = 'postex';
       return origTransaction(cb);
     };
-    global.fetch = jest.fn(async () => ({
-      ok: true,
-      status: 200,
-      text: async () => JSON.stringify({ total_cost: 250000 }),
-    }));
+    global.fetch = jest.fn(async () => {
+      throw new Error('fetch should not be called');
+    });
 
     await expect(reservationService.prepare(strapi, {
       reservationSetId: SET_ID,
