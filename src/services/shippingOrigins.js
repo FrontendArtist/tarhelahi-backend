@@ -8,21 +8,23 @@
  * رامسر فقط مبدأ قابل‌انتخاب است و دیگر جایگزین خاموش کالای بی‌مبدأ نیست.
  */
 
-const postexLocality = require('./postexLocalitySync');
-const { isByeMoneyLocalityAuthority } = require('./byeMoneyGeographySync');
 const {
   throwShippingConflict,
   MULTIPLE_ORIGINS,
   SHIPPING_CONFIG_ERROR,
 } = require('./cartShipping');
 
+const CITY_UID = 'api::city.city';
+const TABRIZ_CITY_ID = 74;
+const TABRIZ_CITY_NAME = 'تبریز';
+
 const UID = 'api::shipping-origin.shipping-origin';
 const DEFAULT_ORIGIN_ID = 'tabriz';
 const FALLBACK_TABRIZ = Object.freeze({
   originId: DEFAULT_ORIGIN_ID,
   displayName: 'تبریز',
-  cityId: postexLocality.TABRIZ_CITY_ID,
-  cityName: postexLocality.TABRIZ_CITY_NAME,
+  cityId: TABRIZ_CITY_ID,
+  cityName: TABRIZ_CITY_NAME,
 });
 
 function normalizeOrigin(raw) {
@@ -125,21 +127,16 @@ function resolveCartOrigin(productRecords) {
   return origins[0];
 }
 
-/** ایجاد مبدأ پیش‌فرض تبریز در صورت نبود (فقط bootstrap). */
-async function ensureDefaultOrigin(strapi, options = {}) {
-  let city;
-  if (isByeMoneyLocalityAuthority(options.env)) {
-    city = await strapi.db.query(postexLocality.CITY_UID).findOne({
-      where: { externalId: postexLocality.TABRIZ_CITY_ID },
-    });
-    if (!city) {
-      strapi?.log?.warn?.(
-        `[ShippingOrigin] Tabriz city (${postexLocality.TABRIZ_CITY_ID}) not found under byemoney locality authority; skipping hardcoded creation.`,
-      );
-      return null;
-    }
-  } else {
-    city = await postexLocality.ensureTabrizCity(strapi);
+/** ایجاد مبدأ پیش‌فرض تبریز در صورت وجود شهر همگام‌شده از بای‌مانی (فقط bootstrap). */
+async function ensureDefaultOrigin(strapi) {
+  const city = await strapi.db.query(CITY_UID).findOne({
+    where: { externalId: TABRIZ_CITY_ID },
+  });
+  if (!city) {
+    strapi?.log?.warn?.(
+      `[ShippingOrigin] Tabriz city (${TABRIZ_CITY_ID}) not found; sync localities from ByeMoney first.`,
+    );
+    return null;
   }
   const existing = await strapi.db.query(UID).findOne({
     where: { originId: DEFAULT_ORIGIN_ID },

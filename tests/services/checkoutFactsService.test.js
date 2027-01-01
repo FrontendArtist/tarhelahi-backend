@@ -1,10 +1,5 @@
 'use strict';
 
-jest.mock('../../src/services/postexShippingQuote', () => ({
-  isConfigured: jest.fn(() => { throw new Error('Postex must NOT be called in checkout-facts preview'); }),
-  quoteParcelCostIrr: jest.fn(() => { throw new Error('Postex must NOT be called in checkout-facts preview'); }),
-}));
-
 jest.mock('../../src/services/byeMoneyShippingOrigins', () => ({
   isByeMoneyAuthority: jest.fn(() => { throw new Error('byeMoneyShippingOrigins must NOT be called in checkout-facts preview'); }),
   assertOriginIdsActiveInByeMoney: jest.fn(() => { throw new Error('byeMoneyShippingOrigins must NOT be called in checkout-facts preview'); }),

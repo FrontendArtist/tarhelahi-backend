@@ -2,7 +2,6 @@
 
 const localityRoutes = require('../../../src/api/locality/routes/locality');
 const localityController = require('../../../src/api/locality/controllers/locality');
-const syncRoutes = require('../../../src/api/city/routes/01-sync');
 
 describe('GET /localities route', () => {
   const previous = global.strapi;
@@ -11,7 +10,7 @@ describe('GET /localities route', () => {
     global.strapi = previous;
   });
 
-  it('is a single public read route and restricts sync to admin or service key (S2-08)', () => {
+  it('is a single public read route', () => {
     expect(localityRoutes.routes).toEqual([
       {
         method: 'GET',
@@ -20,110 +19,6 @@ describe('GET /localities route', () => {
         config: { auth: false },
       },
     ]);
-    expect(syncRoutes.routes).toEqual([
-      expect.objectContaining({
-        method: 'POST',
-        path: '/cities/sync-localities',
-        handler: 'city.syncLocalities',
-        config: {
-          auth: false,
-          middlewares: [syncRoutes.requireAdminOrServiceKey],
-        },
-      }),
-    ]);
-  });
-
-  describe('sync-localities authorization guard (S2-08)', () => {
-    const originalEnv = process.env.BYEMONEY_SERVICE_KEY;
-
-    beforeEach(() => {
-      process.env.BYEMONEY_SERVICE_KEY = 'secret-service-key-xyz';
-    });
-
-    afterEach(() => {
-      if (originalEnv) {
-        process.env.BYEMONEY_SERVICE_KEY = originalEnv;
-      } else {
-        delete process.env.BYEMONEY_SERVICE_KEY;
-      }
-    });
-
-    it('allows request with matching X-Service-Key', async () => {
-      const next = jest.fn();
-      const ctx = {
-        get: jest.fn((h) => (h === 'x-service-key' ? 'secret-service-key-xyz' : null)),
-        state: {},
-      };
-
-      await syncRoutes.requireAdminOrServiceKey(ctx, next);
-      expect(next).toHaveBeenCalledTimes(1);
-    });
-
-    it('allows request for user with admin role', async () => {
-      const next = jest.fn();
-      const ctx = {
-        state: { user: { id: 1, role: { type: 'admin' } } },
-      };
-
-      await syncRoutes.requireAdminOrServiceKey(ctx, next);
-      expect(next).toHaveBeenCalledTimes(1);
-    });
-
-    it('allows request for user with administrator role', async () => {
-      const next = jest.fn();
-      const ctx = {
-        state: { user: { id: 2, role: { type: 'administrator' } } },
-      };
-
-      await syncRoutes.requireAdminOrServiceKey(ctx, next);
-      expect(next).toHaveBeenCalledTimes(1);
-    });
-
-    it('allows request for admin auth strategy', async () => {
-      const next = jest.fn();
-      const ctx = {
-        state: { auth: { strategy: { name: 'admin' } } },
-      };
-
-      await syncRoutes.requireAdminOrServiceKey(ctx, next);
-      expect(next).toHaveBeenCalledTimes(1);
-    });
-
-    it('rejects unauthenticated request without service key with 401', async () => {
-      const next = jest.fn();
-      const ctx = {
-        state: {},
-        unauthorized: jest.fn(),
-      };
-
-      await syncRoutes.requireAdminOrServiceKey(ctx, next);
-      expect(next).not.toHaveBeenCalled();
-      expect(ctx.unauthorized).toHaveBeenCalledTimes(1);
-    });
-
-    it('rejects authenticated non-admin user with 403', async () => {
-      const next = jest.fn();
-      const ctx = {
-        state: { user: { id: 10, role: { type: 'authenticated' } } },
-        forbidden: jest.fn(),
-      };
-
-      await syncRoutes.requireAdminOrServiceKey(ctx, next);
-      expect(next).not.toHaveBeenCalled();
-      expect(ctx.forbidden).toHaveBeenCalledTimes(1);
-    });
-
-    it('rejects invalid service key with 403', async () => {
-      const next = jest.fn();
-      const ctx = {
-        get: jest.fn(() => 'wrong-key'),
-        forbidden: jest.fn(),
-      };
-
-      await syncRoutes.requireAdminOrServiceKey(ctx, next);
-      expect(next).not.toHaveBeenCalled();
-      expect(ctx.forbidden).toHaveBeenCalledTimes(1);
-    });
   });
 
   it('returns { data: [] } when the tables are empty and ignores pagination', async () => {

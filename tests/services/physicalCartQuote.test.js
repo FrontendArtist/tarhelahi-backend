@@ -1,8 +1,7 @@
 'use strict';
 
 const { addressOf, assertAvailable, fingerprint, quote } = require('../../src/services/physicalCartQuote');
-const postexQuote = require('../../src/services/postexShippingQuote');
-const { GENERIC_SHIPPING_MESSAGE, SHIPPING_CONFIG_ERROR } = require('../../src/services/cartShipping');
+const { GENERIC_SHIPPING_MESSAGE, SHIPPING_CONFIG_ERROR, CARRIER_UNAVAILABLE } = require('../../src/services/cartShipping');
 
 const MULTIPLE_ORIGINS = 'اقلام فیزیکی سبد باید از یک مبدأ ارسال باشند.';
 const DEFAULT_RAMSAR = {
@@ -120,16 +119,8 @@ async function prepareQuote(products, costMode) {
 describe('physical cart quote origin (SHIP-FIX-3)', () => {
   const originalFetch = global.fetch;
 
-  beforeEach(() => {
-    postexQuote.resetCityCacheForTests();
-    delete process.env.POSTEX_API_KEY;
-    delete process.env.POSTEX_BASE_URL;
-  });
-
   afterEach(() => {
     global.fetch = originalFetch;
-    delete process.env.POSTEX_API_KEY;
-    delete process.env.POSTEX_BASE_URL;
   });
 
   it('conflicts in fixed mode when a product has no origin', async () => {
@@ -144,7 +135,6 @@ describe('physical cart quote origin (SHIP-FIX-3)', () => {
   });
 
   it('conflicts in postex mode when a product has no origin and does not call Postex', async () => {
-    process.env.POSTEX_API_KEY = 'test-key';
     global.fetch = jest.fn(async () => ({
       ok: true,
       text: async () => JSON.stringify({ total_cost: 250000 }),
@@ -171,56 +161,20 @@ describe('physical cart quote origin (SHIP-FIX-3)', () => {
     expect(result.shippingOriginCityId).toBe(259);
   });
 
-  it('returns the same city id that postex from_city uses', async () => {
-    process.env.POSTEX_API_KEY = 'test-key';
-    global.fetch = jest.fn(async () => ({
-      ok: true,
-      text: async () => JSON.stringify({ total_cost: 250000 }),
-    }));
+  it('returns CARRIER_UNAVAILABLE without calling Postex after Strapi direct quoting is retired', async () => {
+    global.fetch = jest.fn(async () => {
+      throw new Error('fetch should not be called');
+    });
 
-    const result = await prepareQuote([
+    await expect(prepareQuote([
       catalogProduct('prod-mashhad', mashhadOrigin()),
-    ], 'postex');
-
-    expect(result.shippingOriginId).toBe('mashhad');
-    expect(result.shippingOriginLabel).toBe('انبار مشهد');
-    expect(result.shippingOriginCityId).toBe(259);
-    const body = JSON.parse(global.fetch.mock.calls[0][1].body);
-    expect(body.from_city_code).toBe(result.shippingOriginCityId);
-  });
-
-  it('keeps each prepare parcel value equal to the real line and ignores the quote amount', async () => {
-    process.env.POSTEX_API_KEY = 'test-key';
-    global.fetch = jest.fn(async () => ({
-      ok: true,
-      text: async () => JSON.stringify({ total_cost: 9_999_999 }),
-    }));
-
-    const expensive = { ...catalogProduct('prod-a', mashhadOrigin()), price: 50 };
-    const cheap = { ...catalogProduct('prod-b', mashhadOrigin()), price: 30 };
-    const person = buyer();
-    const items = [
-      { type: 'product', externalId: 'prod-a', quantity: 2 },
-      { type: 'product', externalId: 'prod-b', quantity: 1 },
-    ];
-    const result = await quote(
-      strapiFor([expensive, cheap], settingsFor('postex')),
-      { cartId: '11111111-1111-4111-8111-111111111111' },
-      items,
-      person,
-      addressOf(person, items, false),
-    );
-
-    const declared = Object.fromEntries(result.items.map((item) => [
-      item.externalId,
-      item.parcel.declaredValueIrr,
-    ]));
-    expect(declared['prod-a']).toBe(50 * 2 * 10000);
-    expect(declared['prod-b']).toBe(30 * 10000);
-    const body = JSON.parse(global.fetch.mock.calls[0][1].body);
-    expect(body.parcels).toHaveLength(1);
-    expect(body.parcels[0].parcel_properties.total_value).toBe(50 * 2 * 10000 + 30 * 10000);
-    expect(global.fetch).toHaveBeenCalledTimes(1);
+    ], 'postex')).rejects.toMatchObject({
+      code: 'CART_CONFLICT',
+      status: 409,
+      reason: CARRIER_UNAVAILABLE,
+      message: GENERIC_SHIPPING_MESSAGE,
+    });
+    expect(global.fetch).not.toHaveBeenCalled();
   });
 
   it('returns MISSING_BOX for a product without a box on prepare', async () => {

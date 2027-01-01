@@ -1,10 +1,17 @@
 'use strict';
 
 const { AsyncLocalStorage } = require('node:async_hooks');
-const postexQuote = require('./postexShippingQuote');
 const shippingCollection = require('./shippingCollection');
-const localities = require('./localities');
 const postexBoxes = require('./postexBoxes');
+
+const FALLBACK_ELIGIBLE_CODES = Object.freeze(new Set([
+  'POSTEX_AUTH_ERROR',
+  'POSTEX_RATE_LIMITED',
+  'POSTEX_HTTP_5XX',
+  'POSTEX_TIMEOUT',
+  'POSTEX_NETWORK_ERROR',
+  'POSTEX_INVALID_RESPONSE',
+]));
 
 const MODE_FIXED = 'fixed';
 const MODE_POSTEX = 'postex';
@@ -339,14 +346,6 @@ function readFallbackPackagingAmount(settings) {
   return amount;
 }
 
-function isFallbackEligibleError(error) {
-  return Boolean(
-    error
-    && error.fallbackEligible === true
-    && postexQuote.FALLBACK_ELIGIBLE_CODES?.has(error.code),
-  );
-}
-
 function logShippingFallback(strapi, details) {
   const ctx = shippingContext.getStore() || {};
   const payload = {
@@ -544,102 +543,12 @@ function acceptedQuoteIrr(value) {
   return totalIrr;
 }
 
-async function requestPostexOutcomeInternal(strapi, parcel, addressSnapshot, overrides) {
-  if (!postexQuote.isConfigured(overrides)) {
-    throwShippingConflict({
-      reason: SHIPPING_CONFIG_ERROR,
-      diagnostic: 'برآورد هزینهٔ ارسال از پستکس ممکن نیست؛ کلید دسترسی تنظیم نشده است.',
-      strapi,
-    });
-  }
-
-  const fromCityId = Number(overrides.fromCityId);
-  if (!Number.isSafeInteger(fromCityId) || fromCityId < 1) {
-    throwShippingConflict({
-      reason: SHIPPING_CONFIG_ERROR,
-      diagnostic: 'مبدأ ارسال برای برآورد پستکس معتبر نیست.',
-      strapi,
-    });
-  }
-
-  const toCityCode = await localities.carrierCityCode(strapi, {
-    cityDocumentId: addressSnapshot?.cityDocumentId,
+async function requestPostexOutcomeInternal(strapi) {
+  throwShippingConflict({
+    reason: CARRIER_UNAVAILABLE,
+    diagnostic: 'استعلام مستقیم پستکس در Strapi بازنشسته شده است؛ مرجع ارسال بای‌مانی است.',
+    strapi,
   });
-  if (toCityCode == null) {
-    throwShippingConflict({
-      reason: CITY_NOT_FOUND,
-      diagnostic: 'شهر گیرنده در جدول محل یافت نشد.',
-      strapi,
-    });
-  }
-
-  assertParcelValueCap(parcel.totalValueIrr);
-
-  const startedAt = Date.now();
-  try {
-    const quoted = await postexQuote.quoteParcelCostIrr(
-      {
-        toCityCode,
-        parcelValueIrr: parcel.totalValueIrr,
-        weightGrams: parcel.weightGrams,
-        lengthCm: parcel.lengthCm,
-        widthCm: parcel.widthCm,
-        heightCm: parcel.heightCm,
-        boxTypeId: parcel.boxTypeId,
-        isFragile: parcel.isFragile,
-      },
-      overrides,
-    );
-    const totalIrr = acceptedQuoteIrr(quoted?.totalIrr);
-    return { source: 'postex', totalIrr };
-  } catch (error) {
-    const durationMs = Math.max(0, Date.now() - startedAt);
-    if (isFallbackEligibleError(error)) {
-      return {
-        source: 'fallback',
-        fallbackReason: error.code,
-        httpStatus: error.httpStatus ?? null,
-        networkCode: error.networkCode ?? null,
-        durationMs,
-      };
-    }
-    if (error instanceof postexQuote.PostexQuoteError) {
-      throwShippingConflict({
-        reason: CARRIER_UNAVAILABLE,
-        diagnostic: error.message || 'carrier request rejected',
-        strapi,
-      });
-    }
-    throw error;
-  }
-}
-
-async function requestPostexTotal(strapi, parcel, addressSnapshot, overrides) {
-  const outcome = await requestPostexOutcomeInternal(strapi, parcel, addressSnapshot, overrides);
-  if (outcome.source !== 'postex') {
-    throwShippingConflict({
-      reason: CARRIER_UNAVAILABLE,
-      diagnostic: outcome.fallbackReason || 'carrier unavailable',
-      strapi,
-    });
-  }
-  return { totalIrr: outcome.totalIrr, declaredValueIrr: parcel.totalValueIrr };
-}
-
-function withCollectionType(overrides, settings) {
-  return {
-    ...overrides,
-    collectionType: shippingCollection.normalizeCollectionType(
-      settings?.collectionType ?? overrides?.collectionType,
-    ),
-    courierCode: shippingCollection.normalizeCourierCode(
-      settings?.courierCode ?? overrides?.courierCode,
-    ),
-    serviceType: shippingCollection.normalizeServiceType(
-      settings?.serviceType ?? overrides?.serviceType,
-    ),
-    requestPackaging: effectivePostexPackaging(settings),
-  };
 }
 
 async function quotePostexOutcome(strapi, physicalItems, addressSnapshot, overrides = {}) {
@@ -650,16 +559,14 @@ async function quotePostexOutcome(strapi, physicalItems, addressSnapshot, overri
     originId: overrides.originId,
     productIds: list.map((item) => item.externalId).filter((id) => typeof id === 'string' && id),
     itemIds: list.map((item) => item.externalId).filter((id) => typeof id === 'string' && id),
-  }, () => quotePostexOutcomeInContext(strapi, list, addressSnapshot, overrides));
+  }, () => quotePostexOutcomeInContext(strapi, list));
 }
 
-async function quotePostexOutcomeInContext(strapi, physicalItems, addressSnapshot, overrides) {
+async function quotePostexOutcomeInContext(strapi, physicalItems) {
   const settings = await strapi.db.query('api::shipping-setting.shipping-setting').findOne({});
   const rate = shippingRate(settings);
-  const parcel = cartParcel(physicalItems, rate);
-  return requestPostexOutcomeInternal(
-    strapi, parcel, addressSnapshot, withCollectionType(overrides, settings),
-  );
+  cartParcel(physicalItems, rate);
+  return requestPostexOutcomeInternal(strapi);
 }
 
 async function postexTotalIrr(strapi, physicalItems, addressSnapshot, overrides = {}) {
@@ -731,7 +638,7 @@ function isValidPostexOutcome(outcome) {
     return Number.isSafeInteger(outcome.totalIrr) && outcome.totalIrr >= 0;
   }
   if (outcome.source === 'fallback') {
-    return typeof outcome.fallbackReason === 'string' && postexQuote.FALLBACK_ELIGIBLE_CODES.has(outcome.fallbackReason);
+    return typeof outcome.fallbackReason === 'string' && FALLBACK_ELIGIBLE_CODES.has(outcome.fallbackReason);
   }
   return false;
 }
@@ -777,8 +684,7 @@ async function calculatePostex(strapi, settings, subtotal, addressSnapshot, phys
       strapi,
     });
   } else {
-    const quoteOverrides = withCollectionType(overrides, settings);
-    outcome = await requestPostexOutcomeInternal(strapi, parcel, addressSnapshot, quoteOverrides);
+    outcome = await requestPostexOutcomeInternal(strapi);
   }
 
   if (outcome.source === 'fallback') {

@@ -4,15 +4,9 @@ const lifecycles = require('../../../src/api/shipping-setting/content-types/ship
 
 describe('shipping-setting packagingMode lifecycle', () => {
   const previousStrapi = global.strapi;
-  const previousKey = process.env.POSTEX_API_KEY;
 
   afterEach(() => {
     global.strapi = previousStrapi;
-    if (previousKey === undefined) {
-      delete process.env.POSTEX_API_KEY;
-    } else {
-      process.env.POSTEX_API_KEY = previousKey;
-    }
   });
 
   function strapiWith(existing) {
@@ -59,8 +53,7 @@ describe('shipping-setting packagingMode lifecycle', () => {
     await expect(lifecycles.beforeCreate({ params: { data } })).rejects.toThrow(/بسته‌بندی/);
   });
 
-  it('allows saving valid packagingAmountInNoor in postex mode and rejects explicit blank or invalid values', async () => {
-    process.env.POSTEX_API_KEY = 'test-key';
+  it('allows saving valid packagingAmountInNoor in postex mode without POSTEX_API_KEY and rejects explicit blank or invalid values', async () => {
     const createdValid = {
       costMode: 'postex',
       packagingMode: 'postex',
@@ -105,7 +98,6 @@ describe('shipping-setting packagingMode lifecycle', () => {
   });
 
   it('keeps an explicitly submitted manual fee while packagingMode is postex', async () => {
-    process.env.POSTEX_API_KEY = 'test-key';
     strapiWith({
       id: 1,
       costMode: 'postex',

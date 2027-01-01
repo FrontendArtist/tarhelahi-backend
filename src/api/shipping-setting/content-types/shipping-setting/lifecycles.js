@@ -85,13 +85,6 @@ function validateShippingSetting(record) {
     if (fixedAmount === null || fixedAmount < 0) {
       throw new errors.ValidationError('مبلغ ثابت ارسال (نور) باید عددی غیرمنفی (بزرگ‌تر یا مساوی صفر) باشد.');
     }
-  } else if (costMode === shippingCollection.COST_MODE_POSTEX) {
-    const apiKey = typeof process.env.POSTEX_API_KEY === 'string'
-      ? process.env.POSTEX_API_KEY.trim()
-      : '';
-    if (!apiKey) {
-      throw new errors.ValidationError('برای حالت استعلام آنلاین پستکس، متغیر محیطی POSTEX_API_KEY باید تنظیم شده باشد.');
-    }
   }
 }
 

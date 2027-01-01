@@ -2,9 +2,8 @@
 
 /**
  * همگام‌سازی یک‌طرفهٔ استان و شهر از بای‌مانی به Strapi (SHIP-GEO-02 / I20).
- * - فقط یک منبع فعال: LOCALITY_AUTHORITY ∈ { 'postex', 'byemoney' } (پیش‌فرض فعلی 'postex' تا CUTOVER).
+ * - فقط منبع 'byemoney' مجاز است (همگام‌سازی مستقیم از پستکس در SHIP-CUTOVER بازنشسته شده).
  * - مقدار نامعتبر LOCALITY_AUTHORITY هرگز خاموش به منبع دیگر برنمی‌گردد.
- * - پس از تغییر منبع به 'byemoney'، بازگشت خودکار به پستکس ممنوع است.
  * - تطبیق فقط بر پایهٔ externalId (متناظر با postexCode بای‌مانی)؛ id/documentId و cityLink حفظ می‌شوند.
  * - حذف خودکار رکورد و تطبیق حدسی براساس نام ممنوع است.
  */
@@ -14,9 +13,8 @@ const crypto = require('crypto');
 const PROVINCE_UID = 'api::province.province';
 const CITY_UID = 'api::city.city';
 
-const AUTHORITY_POSTEX = 'postex';
 const AUTHORITY_BYEMONEY = 'byemoney';
-const VALID_AUTHORITIES = new Set([AUTHORITY_POSTEX, AUTHORITY_BYEMONEY]);
+const VALID_AUTHORITIES = new Set([AUTHORITY_BYEMONEY]);
 
 const DEFAULT_TIMEOUT_MS = 15_000;
 const SCHEMA_VERSION = '1';
@@ -36,7 +34,7 @@ function createGeographyError(status, code, message, extra = {}) {
 function getLocalityAuthority(env = process.env) {
   const raw = env?.LOCALITY_AUTHORITY;
   if (raw === undefined || raw === null || String(raw).trim() === '') {
-    return AUTHORITY_POSTEX;
+    return AUTHORITY_BYEMONEY;
   }
   const normalized = String(raw).trim().toLowerCase();
   if (!VALID_AUTHORITIES.has(normalized)) {
@@ -740,6 +738,7 @@ async function syncFromByeMoney(strapi, options = {}) {
  * - در نصب خالی، نبود دادهٔ اولیه صریح گزارش می‌شود و بازگشت خودکار به پستکس یا ساخت شهر ثابت رخ نمی‌دهد.
  */
 async function ensureLocalityBootstrapFromByeMoney(strapi, overrides = {}) {
+  getLocalityAuthority(overrides.env || process.env);
   const provinceCount = await strapi.db.query(PROVINCE_UID).count();
   if (provinceCount > 0) {
     return { skipped: true, reason: 'ALREADY_SEEDED', provinceCount };
@@ -750,7 +749,6 @@ async function ensureLocalityBootstrapFromByeMoney(strapi, overrides = {}) {
 module.exports = {
   PROVINCE_UID,
   CITY_UID,
-  AUTHORITY_POSTEX,
   AUTHORITY_BYEMONEY,
   SCHEMA_VERSION,
   DEFAULT_TIMEOUT_MS,
